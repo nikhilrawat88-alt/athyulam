@@ -2,7 +2,7 @@
 (function () {
   'use strict';
   var A = AH, inr = A.inr, num = A.num, r2 = A.r2;
-  var APP_VERSION = '2.1.2';
+  var APP_VERSION = '2.1.3';
 
   /* ---------- tiny helpers ---------- */
   function $(s, el) { return (el || document).querySelector(s); }
@@ -137,7 +137,7 @@
       syncUrl: '', syncToken: '', autoSync: true,
       mealRates: { Breakfast: 0, Lunch: 0, Dinner: 0 }, menu: JSON.parse(JSON.stringify(A.MENU_DEFAULT)),
       services: [{ name: 'Bonfire', rate: 0 }, { name: 'Pick-up / drop', rate: 0 }, { name: 'Sightseeing', rate: 0 }],
-      staff: [], staffLeaves: [],
+      staff: [], staffLeaves: [], staffPayments: [], staffAdvances: [],
       tokenAmount: 500, upiId: '', autoReviewEmail: false, customFields: [], couponPrefix: 'ATH', bookingPrefix: 'ATH', keepPhotosDays: 30, uploadDocs: true, repeatStays: 3, premiumOne: 10000, premiumThree: 15000,
       reviewLinks: {
         google: 'https://share.google/sGf4Yhq7SHDDbqd9y',
@@ -2484,7 +2484,7 @@
       field('Note', '<input name="note" placeholder="e.g. vegetables, Ramesh salary">') + '<div id="eerr"></div><button class="btn primary" type="submit">Add expense</button></form>' +
       field('Month', '<input type="month" id="em" value="' + exMonth + '">') +
       '<div class="tiles">' + tile('Spent in ' + fmtMonth(exMonth), inr(A.sum(list, function (e) { return e.amount; })), list.length + ' entries') + '</div>' +
-      (list.length ? list.map(function (e) { return '<div class="card pay"><div><b>' + inr(e.amount) + '</b> ' + esc(e.category) + '<br><small>' + fmtDate(e.date) + ' · ' + esc(e.method) + (e.note ? ' · ' + esc(e.note) : '') + '</small></div><button class="x" data-delex="' + e.id + '" aria-label="Delete expense">✕</button></div>'; }).join('') : empty('No expenses this month.'));
+      (list.length ? list.map(function (e) { return '<div class="card pay"><div><b>' + inr(e.amount) + '</b> ' + esc(e.category) + '<br><small>' + fmtDate(e.date) + ' · ' + esc(e.method) + (e.note ? ' · ' + esc(e.note) : '') + '</small></div>' + (e.salaryRef ? '<small>Staff salary<br>(Staff & leave › Salary)</small>' : '<button class="x" data-delex="' + e.id + '" aria-label="Delete expense">✕</button>') + '</div>'; }).join('') : empty('No expenses this month.'));
     return {
       title: 'Expenses', tab: 'reports', back: '#/reports', html: html, after: function () {
         $('#ef').onsubmit = function (ev) {
@@ -3285,5 +3285,5 @@
   });
   window.AHApp = { _data: function () { return data; }, _save: function () { return save(true); }, _sync: function () { return waitSync(); }, go: go,
     /* Version 2.0.8: used by staff-leave.js */
-    ext: { routes: routes, S: S, save: save, render: render, go: go, esc: esc, field: field, options: options, tile: tile, empty: empty, inr: inr, fmtDate: fmtDate, fmtShort: fmtShort, fmtMonth: fmtMonth, today: today, uid: uid, nowISO: nowISO, toast: toast } };
+    ext: { routes: routes, S: S, save: save, render: render, go: go, esc: esc, field: field, options: options, tile: tile, empty: empty, inr: inr, expenses: function () { return data.expenses; }, fmtDate: fmtDate, fmtShort: fmtShort, fmtMonth: fmtMonth, today: today, uid: uid, nowISO: nowISO, toast: toast } };
 })();
