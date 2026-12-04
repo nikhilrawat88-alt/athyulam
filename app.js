@@ -2,7 +2,7 @@
 (function () {
   'use strict';
   var A = AH, inr = A.inr, num = A.num, r2 = A.r2;
-  var APP_VERSION = '2.1.3';
+  var APP_VERSION = '2.1.4';
 
   /* ---------- tiny helpers ---------- */
   function $(s, el) { return (el || document).querySelector(s); }
@@ -2151,7 +2151,7 @@
           cells += '<td class="bk" colspan="' + run + '"><a class="cbar ' + (clash ? 'clash' : statusClass(b.status)) + (cont ? ' cont' : '') + (more ? ' more' : '') + (via ? ' via' : '') + '" href="#/guest/' + b.id + '" title="' + esc(gname(b) + ' · ' + roomsLabel(b) + ' · ' + fmtShort(b.checkIn) + ' → ' + fmtShort(b.checkOut)) + '">' +
             (clash ? icon('alert') : '') + '<span>' + esc((via ? '↳ ' : '') + (run > 1 ? gname(b) : gname(b).split(' ')[0])) + '</span></a></td>';
         } else {
-          cells += '<td class="bk" colspan="' + run + '"><a class="cbar ext" href="#/otacal" title="Blocked on ' + esc(A.otaName(ci.x.p)) + '"><span>' + esc(run > 2 ? A.otaName(ci.x.p) : A.otaName(ci.x.p).charAt(0)) + '</span></a></td>';
+          cells += '<td class="bk" colspan="' + run + '"><a class="cbar ext" href="#/otablock/' + encodeURIComponent([ci.x.p, ci.x.u, ci.x.s, ci.x.e].join('|')) + '" title="Booked on ' + esc(A.otaName(ci.x.p)) + ' · ' + esc(roomName(ci.x.u)) + ' · ' + fmtShort(ci.x.s) + ' → ' + fmtShort(ci.x.e) + '"><span>' + esc(run > 2 ? A.otaName(ci.x.p) : otaShort(ci.x.p)) + '</span></a></td>';
         }
         d += run;
       }
@@ -2702,6 +2702,30 @@
       '<p class="small noprint">Each card prints about 9 cm wide. Laminate and place one in each room.</p>' +
       '<div class="pcards">' + card('info') + (g.wifiName ? card('wifi') : '') + (g.menu !== false ? card('menu') : '') + '</div>';
     return { title: 'Print QR cards', tab: 'more', back: '#/guestqr/' + g.id, html: html };
+  };
+
+  /* ---------- v2.1.4: one platform booking (iCal block) ---------- */
+  function otaShort(p) { return { airbnb: 'Air', booking: 'BKG', mmt: 'MMT' }[p] || String(A.otaName(p)).slice(0, 3); }
+  routes.otablock = function (arg) {
+    var p = String(arg || '').split('|'), x = { p: p[0], u: p[1], s: p[2], e: p[3] };
+    var blk = (((data.ext || {}).blocks) || []).filter(function (y) { return y.p === x.p && y.u === x.u && y.s === x.s && y.e === x.e; })[0];
+    if (!blk || !A.isDate(x.s) || !A.isDate(x.e)) return { title: 'Platform booking', back: '#/calendar', html: empty('This platform booking is no longer on the calendar. It may have been cancelled on the platform, or already added as a booking.', '<a class="btn" href="#/calendar">Back to calendar</a>') };
+    var name = A.otaName(x.p), n = A.nights(x.s, x.e);
+    /* other rooms blocked on the same platform for the same dates: usually the same guest */
+    var same = ((data.ext || {}).blocks || []).filter(function (y) { return y.p === x.p && y.s === x.s && y.e === x.e && y.u !== x.u; });
+    /* stays already in the app on these nights and rooms (a booking added with a different source or dates) */
+    var inApp = data.bookings.filter(function (b) { return A.isActive(b) && A.isDate(b.checkIn) && b.checkIn < x.e && x.s < b.checkOut && A.blockedIds(A.roomIds(b), S()).indexOf(x.u) >= 0; });
+    var html = '<div class="card"><h3>Booked on ' + esc(name) + '</h3>' +
+      '<div class="row"><span>Room</span><b>' + esc(roomName(x.u)) + '</b></div>' +
+      '<div class="row"><span>Check-in</span><b>' + fmtDate(x.s) + '</b></div>' +
+      '<div class="row"><span>Check-out</span><b>' + fmtDate(x.e) + '</b></div>' +
+      '<div class="row"><span>Nights</span><b>' + n + '</b></div>' +
+      (same.length ? '<div class="row"><span>Also blocked on ' + esc(name) + '</span><b>' + esc(same.map(function (y) { return roomName(y.u); }).join(', ')) + '</b></div>' : '') +
+      '<p class="small">' + esc(name) + '’s calendar link sends only these dates. The guest’s name, phone and amount are in the ' + esc(name) + ' app or extranet. Add them here once, and this bar turns into a normal booking with payments, invoice and check-in.</p>' +
+      '<a class="btn primary" href="#/new/' + ['roomId=' + encodeURIComponent(x.u), 'checkIn=' + x.s, 'checkOut=' + x.e, 'source=' + encodeURIComponent(name)].join('&') + '">Add guest details</a></div>' +
+      (inApp.length ? '<div class="warn"><b>Already in the app on these nights:</b> ' + inApp.map(function (b) { return '<a href="#/guest/' + b.id + '">' + esc(gname(b) + ' · ' + roomsLabel(b) + ' · ' + b.source) + '</a>'; }).join(', ') + '. If it is the same guest, open that booking and set Booking source to ' + esc(name) + ' and the same dates, instead of adding a new one.</div>' : '') +
+      '<p class="small"><a href="#/otacal">Platform calendar links ›</a></p>';
+    return { title: name + ' booking', back: '#/calendar', html: html };
   };
 
   /* ---------- PLATFORM CALENDARS (iCal) ---------- */
