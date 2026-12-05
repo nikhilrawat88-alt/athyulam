@@ -2,7 +2,7 @@
 (function () {
   'use strict';
   var A = AH, inr = A.inr, num = A.num, r2 = A.r2;
-  var APP_VERSION = '2.1.4';
+  var APP_VERSION = '2.1.5';
 
   /* ---------- tiny helpers ---------- */
   function $(s, el) { return (el || document).querySelector(s); }
@@ -1129,10 +1129,10 @@
       '<button class="btn" id="ics">Add arrival to calendar</button></div></div>' +
       '<div class="card"><h3>Confirmation & invoice</h3><div class="actions">' +
       '<button class="btn primary" data-doc="confirmation">Send confirmation (PDF)</button>' +
-      (b.status === 'Checked Out' && !b.imported ? '<button class="btn primary" data-doc="invoice">Send invoice (PDF)</button>' : '') +
+      (b.status === 'Checked Out' && !b.imported ? '<button class="btn primary" data-doc="invoice">Send invoice + review request (PDF)</button>' : '') +
       '<a class="btn" href="#/bill/' + b.id + '/confirmation">View confirmation</a>' + (b.status === 'Checked Out' ? '<a class="btn" href="#/bill/' + b.id + '/invoice">View invoice</a>' : '') + '</div>' +
       '<p class="small">' + (b.imported ? 'Imported from your old sheet' + ((b.oldInvoices || []).length ? ' · old invoice ' + esc(b.oldInvoices.join(', ')) : '') + '. No new invoice is made for old stays.' :
-        (b.status === 'Checked Out' ? 'Tax invoice ' + esc(b.invoiceNo || '(numbered at the next sync)') + ' is saved in the booking’s Drive folder.' : 'The tax invoice is made automatically when you mark the guest Checked Out.')) +
+        (b.status === 'Checked Out' ? 'Tax invoice ' + esc(b.invoiceNo || '(numbered at the next sync)') + ' is saved in the booking’s Drive folder.' : 'The tax invoice is made automatically when you mark the guest Checked Out, then one tap sends it with the review request.')) +
       ' Send opens your share menu with the PDF attached: choose WhatsApp, then the guest. Needs internet and Sheet sync.</p></div>' +
       (b.specialRequests || b.notes ? '<div class="card"><h3>Notes</h3>' + (b.specialRequests ? '<p><b>Requests:</b> ' + esc(b.specialRequests) + '</p>' : '') + (b.notes ? '<p><b>Internal:</b> ' + esc(b.notes) + '</p>' : '') + '</div>' : '') +
       (b.status === 'Checked Out' ? '<div class="card"><h3>Review & feedback</h3>' +
@@ -1167,7 +1167,11 @@
             b.status = st; b.updatedAt = nowISO();
             if (st === 'Checked In') b.checkedInAt = nowISO();
             if (st === 'Checked Out') { b.checkedOutAt = nowISO(); b.checkedOutOn = today(); S().rooms.forEach(function (x) { if (A.blockedIds(A.roomIds(b), S()).indexOf(x.id) >= 0 || A.roomIds(b).indexOf(x.id) >= 0) setHk(x, 'dirty'); }); }
-            save().then(function () { toast(st === 'Checked Out' ? 'Checked out — room marked for cleaning' : 'Status: ' + st); render(); });
+            save().then(function () {
+              toast(st === 'Checked Out' ? 'Checked out — making the invoice…' : 'Status: ' + st); render();
+              /* 2.1.5: invoice is made straight after check-out; the button turns into one tap to send it with the review request */
+              if (st === 'Checked Out' && !b.imported) { var ib = $('[data-doc="invoice"]'); if (ib) sendDoc(b, 'invoice', ib, true); }
+            });
           };
         });
         $$('[data-delpay]').forEach(function (btn) {
@@ -1185,7 +1189,7 @@
         };
         $('#delb').onclick = function () { deleteBooking(b.id); };
         bindSyncCard();
-        $$('[data-doc]').forEach(function (btn) { btn.onclick = function () { sendDoc(b, btn.dataset.doc, btn); }; });
+        $$('[data-doc]').forEach(function (btn) { showReady(b, btn.dataset.doc, btn); btn.onclick = function () { sendDoc(b, btn.dataset.doc, btn); }; });
         $$('[data-msg="review"]').forEach(function (a) { a.addEventListener('click', function () { b.reviewWaAt = nowISO(); b.updatedAt = nowISO(); save(); }); });
         var cs = $('#consent'), cv = $('#consentVia');
         function saveConsent() { b.reviewConsent = cs.value; b.consentVia = cv.value; b.consentAt = cs.value ? nowISO() : ''; b.updatedAt = nowISO(); save().then(function () { toast('Review permission saved'); }); }
@@ -3174,52 +3178,98 @@
     data.meta.lastMergeStats = m.stats;
   }
   /* Confirmation / invoice PDF from the Sheet, then the share menu (WhatsApp) with the file attached. */
-  function markSent(b, kind) { b[kind === 'invoice' ? 'invoiceSentAt' : kind === 'statement' ? 'statementSentAt' : 'confirmationSentAt'] = nowISO(); save(); }
-  /* 2.1.0: iPhone allows the share menu only straight from a tap. Making the PDF takes a few seconds, so iOS refuses
-     (NotAllowedError). Then the button keeps the ready PDF and the next tap opens the share menu at once. */
-  function shareReady(b, kind, btn) {
-    var r = btn._ready; btn._ready = null;
-    var p; try { p = navigator.share({ files: [r.file], text: r.text, title: r.file.name }); } catch (e) { p = Promise.reject(e); }
-    p.then(function () { markSent(b, kind); toast('Shared'); }).catch(function (e) { if (!e || e.name !== 'AbortError') toast(e && e.message || String(e), true); })
-      .then(function () { btn.disabled = false; btn.classList.remove('ready'); btn.textContent = r.label; });
+  /* Confirmation / invoice PDF from the Sheet, then the share menu (WhatsApp) with the file attached.
+     2.1.5: the PDF is asked for only after the Sheet has this phone's latest copy (status, payments), the reply is
+     checked to be the document that was asked for, and a ready PDF survives screen redraws (kept per booking). */
+  var readyDocs = {};
+  function markSent(b, kind) {
+    var lb = booking(b.id) || b, t = nowISO();
+    lb[kind === 'invoice' ? 'invoiceSentAt' : kind === 'statement' ? 'statementSentAt' : 'confirmationSentAt'] = t;
+    if (kind === 'invoice') lb.reviewWaAt = lb.reviewWaAt || t; /* the invoice message carries the review request */
+    lb.updatedAt = t; save();
   }
-  function sendDoc(b, kind, btn) {
-    if (btn._ready) return shareReady(b, kind, btn);
+  function readyLabel(kind) { return kind === 'invoice' ? 'Invoice ready — tap to send' : kind === 'statement' ? 'Statement ready — tap to send' : 'Confirmation ready — tap to send'; }
+  var busyDocs = {};
+  function showReady(b, kind, btn) {
+    var r = readyDocs[b.id + '|' + kind];
+    if (busyDocs[b.id + '|' + kind]) { btn.disabled = true; btn.textContent = 'Preparing PDF…'; return; }
+    if (!r) return;
+    btn._ready = true; btn.classList.add('ready'); btn.textContent = readyLabel(kind);
+  }
+  /* iPhone allows the share menu only straight from a tap. Making the PDF takes a few seconds, so the PDF is kept
+     and the next tap opens the share menu at once. */
+  function shareReady(b, kind, btn) {
+    var key = b.id + '|' + kind, r = readyDocs[key];
+    var p; try { p = navigator.share({ files: [r.file], text: r.text, title: r.file.name }); } catch (e) { p = Promise.reject(e); }
+    return p.then(function () { delete readyDocs[key]; markSent(b, kind); toast('Shared'); })
+      .catch(function (e) { if (!e || e.name !== 'AbortError') toast(e && e.message || String(e), true); })
+      .then(function () { btn._ready = !!readyDocs[key]; if (!readyDocs[key]) { btn.classList.remove('ready'); btn.textContent = r.label; } btn.disabled = false; });
+  }
+  function docText(b, kind, j) {
+    var s = S(), first = firstName(b.guestName), B = A.biz(s);
+    if (kind === 'statement') return 'Namaste ' + first + ', please find attached the day-wise details of the food and services during your stay at ' + B.name + ' (booking ' + (b.no || '') + ').';
+    if (kind === 'invoice') return 'Namaste ' + first + ', thank you for staying at ' + B.name + '. Your tax invoice ' + (j.invoiceNo || b.invoiceNo || '') + ' for booking ' + (b.no || '') + ' is attached.\n\n' + reviewText(b).replace(/^Namaste [^,]*, thank you for staying with us at [^.]*\.\s*/, '');
+    return 'Namaste ' + first + ', your booking at ' + B.name + ' is confirmed. Booking reference ' + (b.no || '') + '. Check-in from ' + B.checkInTime + ', check-out by ' + B.checkOutTime + '. Your confirmation is attached. Call or WhatsApp ' + B.phone + ' for anything you need.';
+  }
+  /* The Sheet names files "ATH-… Booking Confirmation.pdf", "ATH-… Tax Invoice INV-….pdf", "ATH-… Food and Services Statement.pdf". */
+  function wrongDoc(kind, j) {
+    var n = String(j.name || '');
+    if (kind === 'invoice') return !(j.invoiceNo || /invoice/i.test(n)) || /confirmation/i.test(n);
+    if (kind === 'confirmation') return /invoice|statement/i.test(n);
+    if (kind === 'statement') return /confirmation|invoice/i.test(n);
+    return false;
+  }
+  function sendDoc(b0, kind, btn, prepareOnly) {
+    var b = booking(b0.id) || b0;
+    if (readyDocs[b.id + '|' + kind]) return shareReady(b, kind, btn);
     var s = S();
     if (!s.syncUrl || !s.syncToken) return toast('Set up Cloud sync first (More → Settings).', true);
     if (!navigator.onLine) return toast('You are offline. Try again with internet.', true);
+    if (kind === 'invoice' && b.status !== 'Checked Out') return toast('Mark the guest Checked Out first. The invoice is made at check-out.', true);
+    if (busyDocs[b.id + '|' + kind]) return toast('Still preparing the PDF…');
+    busyDocs[b.id + '|' + kind] = 1;
     var label = btn.textContent; btn.disabled = true; btn.textContent = 'Preparing PDF…';
-    function done() { btn.disabled = false; btn.textContent = label; }
+    function done() { delete busyDocs[b.id + '|' + kind]; var nb = document.contains(btn) ? btn : $('[data-doc="' + kind + '"]'); if (!nb) return; nb.disabled = false; if (!readyDocs[b.id + '|' + kind]) nb.textContent = label; else showReady(b, kind, nb); }
     waitSync().then(function () {
+      if (data.meta.lastSyncError) throw new Error('Sync with the Google Sheet failed (' + data.meta.lastSyncError + '). The PDF was not made, so nothing wrong is sent. Try again.');
       return fetch(s.syncUrl, { method: 'POST', redirect: 'follow', body: JSON.stringify({ token: s.syncToken, action: 'doc', bookingId: b.id, kind: kind }) }).then(function (r) { return r.text(); });
     }).then(function (t) {
-      var j; try { j = JSON.parse(t); } catch (e) { throw new Error('Unexpected reply from Google. Update Code.gs to version 1.5 and deploy a new version.'); }
+      var j; try { j = JSON.parse(t); } catch (e) { throw new Error('Unexpected reply from Google. Open Apps Script → Deploy → Manage deployments → edit → New version → Deploy.'); }
       if (!j.ok) throw new Error(j.error || 'Could not make the PDF');
+      if (wrongDoc(kind, j)) throw new Error('Google sent the ' + (/confirmation/i.test(j.name || '') ? 'booking confirmation' : 'wrong document') + ' instead of the ' + (kind === 'invoice' ? 'invoice' : kind) + ' (' + (j.name || 'no name') + '). Nothing was sent. Tap Sync now, then try again. If it repeats, the Apps Script needs updating.');
+      b = booking(b.id) || b;
       if (j.invoiceNo && !b.invoiceNo) { b.invoiceNo = j.invoiceNo; b.invoiceDate = j.invoiceDate; trackInit(); save(true); }
       var bytes = Uint8Array.from(atob(j.pdf), function (ch) { return ch.charCodeAt(0); });
       var blob = new Blob([bytes], { type: 'application/pdf' }), name = j.name || (kind + '.pdf');
-      var first = firstName(b.guestName), B = A.biz(s);
-      var text = kind === 'statement' ? 'Namaste ' + first + ', please find attached the day-wise details of the food and services during your stay at ' + B.name + ' (booking ' + (b.no || '') + ').' : kind === 'invoice'
-        ? 'Namaste ' + first + ', thank you for staying at ' + B.name + '. Please find your tax invoice ' + (j.invoiceNo || '') + ' attached. We hope to welcome you again!'
-        : 'Namaste ' + first + ', your booking at ' + B.name + ' is confirmed. Booking reference ' + (b.no || '') + '. Check-in from ' + B.checkInTime + ', check-out by ' + B.checkOutTime + '. Your confirmation is attached. Call or WhatsApp ' + B.phone + ' for anything you need.';
+      var text = docText(b, kind, j);
       var file = null; try { file = new File([blob], name, { type: 'application/pdf' }); } catch (e) { file = null; }
       if (file && navigator.canShare && navigator.canShare({ files: [file] })) {
+        var key = b.id + '|' + kind;
+        if (prepareOnly) { readyDocs[key] = { file: file, text: text, label: label }; if (location.hash === '#/guest/' + b.id) render(); toast((kind === 'invoice' ? 'Invoice ' + (j.invoiceNo || b.invoiceNo || '') : 'PDF') + ' ready. Tap the green button to send it on WhatsApp.'); return; }
         return navigator.share({ files: [file], text: text, title: name }).then(function () {
           markSent(b, kind); toast('Shared');
         }).catch(function (e) {
-          if (e && e.name === 'NotAllowedError') { btn._ready = { file: file, text: text, label: label }; label = 'PDF ready — tap to send'; btn.classList.add('ready'); return; }
+          if (e && e.name === 'NotAllowedError') { readyDocs[key] = { file: file, text: text, label: label }; return; }
           if (e && e.name !== 'AbortError') throw e;
         });
       }
+      if (prepareOnly) { toast('Invoice ' + (j.invoiceNo || b.invoiceNo || '') + ' is made. Tap Send invoice to send it.'); return; }
       var a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; document.body.appendChild(a); a.click(); a.remove();
       if (b.phone) window.open(waLink(b.phone, text + (j.page ? '\n\n' + j.page : '')), '_blank');
       markSent(b, kind);
       toast('PDF downloaded. WhatsApp opened: attach the PDF from Downloads, or send the link in the message.');
     }).catch(function (e) { toast(e.message || String(e), true); }).then(done);
   }
+  /* Wait for any sync already running (it may carry an older copy), then send this phone's latest copy and wait for it. */
   function waitSync() {
-    syncNow(false);
-    return new Promise(function (res) { var n = 0; (function wait() { if (!syncing || n++ > 120) return res(); setTimeout(wait, 250); })(); });
+    return new Promise(function (res) {
+      var n = 0;
+      (function before() {
+        if ((syncing || syncAgain) && n++ < 240) return setTimeout(before, 250);
+        clearTimeout(syncTimer); syncNow(false); n = 0;
+        (function after() { if ((syncing || syncAgain) && n++ < 240) return setTimeout(after, 250); res(); })();
+      })();
+    });
   }
   /* Shrink an uploaded logo to a small square-ish image kept inside Settings. */
   function makeLogo(file) {
