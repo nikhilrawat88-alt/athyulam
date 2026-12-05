@@ -2,7 +2,7 @@
 (function () {
   'use strict';
   var A = AH, inr = A.inr, num = A.num, r2 = A.r2;
-  var APP_VERSION = '2.1.5';
+  var APP_VERSION = '2.1.6';
 
   /* ---------- tiny helpers ---------- */
   function $(s, el) { return (el || document).querySelector(s); }
@@ -507,6 +507,7 @@
     if (cfail.length) out.push({ cls: 'amber', text: cfail.length + ' platform calendar link' + (cfail.length > 1 ? 's' : '') + ' could not be read at the last check', href: '#/otacal' });
     var notReady = physicalRooms().filter(function (r) { var x = roomToday(r, t); return x.arr && hkOf(r) !== 'ready'; });
     if (notReady.length) out.push({ cls: 'red', text: notReady.length + ' room' + (notReady.length > 1 ? 's' : '') + ' not ready for today’s arrival: ' + notReady.map(function (r) { return r.name; }).join(', '), href: '#/housekeeping' });
+    if (window.AHLaundry) AHLaundry.alerts().filter(function (a) { return a.cls === 'red'; }).forEach(function (a) { out.push({ cls: 'red', text: 'Laundry: ' + a.text, href: a.href }); });
     return out;
   }
 
@@ -1166,7 +1167,7 @@
             }
             b.status = st; b.updatedAt = nowISO();
             if (st === 'Checked In') b.checkedInAt = nowISO();
-            if (st === 'Checked Out') { b.checkedOutAt = nowISO(); b.checkedOutOn = today(); S().rooms.forEach(function (x) { if (A.blockedIds(A.roomIds(b), S()).indexOf(x.id) >= 0 || A.roomIds(b).indexOf(x.id) >= 0) setHk(x, 'dirty'); }); }
+            if (st === 'Checked Out') { b.checkedOutAt = nowISO(); b.checkedOutOn = today(); var strip = []; S().rooms.forEach(function (x) { if (A.blockedIds(A.roomIds(b), S()).indexOf(x.id) >= 0 || A.roomIds(b).indexOf(x.id) >= 0) { if (hkOf(x) !== 'dirty') strip.push(x.id); setHk(x, 'dirty'); } }); if (window.AHLaundry) AHLaundry.onCheckout(strip, b); }
             save().then(function () {
               toast(st === 'Checked Out' ? 'Checked out — making the invoice…' : 'Status: ' + st); render();
               /* 2.1.5: invoice is made straight after check-out; the button turns into one tap to send it with the review request */
@@ -2235,7 +2236,7 @@
       .sort(function (a, b) { return (b.urgent - a.urgent) || ({ dirty: 0, cleaning: 1, ready: 2 }[a.st] - { dirty: 0, cleaning: 1, ready: 2 }[b.st]); });
     var cnt = { dirty: 0, cleaning: 0, ready: 0 }; list.forEach(function (x) { cnt[x.st]++; });
     var html = roomsNav('hk') +
-      '<div class="hkstats"><div class="hks dirty"><b>' + cnt.dirty + '</b><span>Dirty</span></div><div class="hks cleaning"><b>' + cnt.cleaning + '</b><span>Cleaning</span></div><div class="hks ready"><b>' + cnt.ready + '</b><span>Ready</span></div></div>' +
+      '<div class="hkstats"><div class="hks dirty"><b>' + cnt.dirty + '</b><span>Dirty</span></div><div class="hks cleaning"><b>' + cnt.cleaning + '</b><span>Cleaning</span></div><div class="hks ready"><b>' + cnt.ready + '</b><span>Ready</span></div></div>' + (window.AHLaundry ? AHLaundry.hkCard() : '') +
       (list.length ? '<div class="hkgrid">' + list.map(function (x) {
         var r = x.r, who = x.stay ? 'In-house · ' + esc(gname(x.stay)) + (x.stay.checkOut === A.addDays(t, 1) ? ' · leaves tomorrow' : '') : x.dep ? 'Checking out today · ' + esc(gname(x.dep)) : 'Vacant';
         if (x.arr) who = (x.stay ? who + '<br>' : '') + '<b class="arr">Arriving today · ' + esc(gname(x.arr)) + '</b>';
@@ -2488,7 +2489,7 @@
       field('Note', '<input name="note" placeholder="e.g. vegetables, Ramesh salary">') + '<div id="eerr"></div><button class="btn primary" type="submit">Add expense</button></form>' +
       field('Month', '<input type="month" id="em" value="' + exMonth + '">') +
       '<div class="tiles">' + tile('Spent in ' + fmtMonth(exMonth), inr(A.sum(list, function (e) { return e.amount; })), list.length + ' entries') + '</div>' +
-      (list.length ? list.map(function (e) { return '<div class="card pay"><div><b>' + inr(e.amount) + '</b> ' + esc(e.category) + '<br><small>' + fmtDate(e.date) + ' · ' + esc(e.method) + (e.note ? ' · ' + esc(e.note) : '') + '</small></div>' + (e.salaryRef ? '<small>Staff salary<br>(Staff & leave › Salary)</small>' : '<button class="x" data-delex="' + e.id + '" aria-label="Delete expense">✕</button>') + '</div>'; }).join('') : empty('No expenses this month.'));
+      (list.length ? list.map(function (e) { return '<div class="card pay"><div><b>' + inr(e.amount) + '</b> ' + esc(e.category) + '<br><small>' + fmtDate(e.date) + ' · ' + esc(e.method) + (e.note ? ' · ' + esc(e.note) : '') + '</small></div>' + (e.salaryRef ? '<small>Staff salary<br>(Staff & leave › Salary)</small>' : e.laundryRef ? '<small>Laundry bill<br>(Housekeeping › Laundry)</small>' : '<button class="x" data-delex="' + e.id + '" aria-label="Delete expense">✕</button>') + '</div>'; }).join('') : empty('No expenses this month.'));
     return {
       title: 'Expenses', tab: 'reports', back: '#/reports', html: html, after: function () {
         $('#ef').onsubmit = function (ev) {
@@ -3148,7 +3149,7 @@
         Object.keys(j.folders || {}).forEach(function (id) { var bk = booking(id); if (bk) bk.driveUrl = j.folders[id]; });
         return save(true).then(function () {
           /* records were replaced by the merged copy: redraw so buttons act on the fresh records (not while a form is open) */
-          if (j.data && !/^#\/(new|edit|gx|pay|qnew|qedit|settings|importbk|import|formc|staffedit|leave)/.test(location.hash)) render();
+          if (j.data && !/^#\/(new|edit|gx|pay|qnew|qedit|settings|importbk|import|formc|staffedit|leave|laundry(send|recv|pay|collect|stock|setup))/.test(location.hash)) render();
           if (manual) toast('Synced to Google Sheet'); return uploadDocs(manual);
         }).then(function () { if (docsRedraw && /^#\/gx\//.test(location.hash)) try { docsRedraw(); } catch (e) { /* screen changed */ }
         });
