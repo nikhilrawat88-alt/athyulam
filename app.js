@@ -2,7 +2,7 @@
 (function () {
   'use strict';
   var A = AH, inr = A.inr, num = A.num, r2 = A.r2;
-  var APP_VERSION = '2.1.6';
+  var APP_VERSION = '2.1.7';
 
   /* ---------- tiny helpers ---------- */
   function $(s, el) { return (el || document).querySelector(s); }
@@ -356,6 +356,58 @@
       '<p class="small">Latest booking: <a href="#/guest/' + h.last.id + '">' + esc(gname(h.last)) + ' · ' + fmtShort(h.last.checkIn) + ' → ' + fmtShort(h.last.checkOut) + '</a>' +
       (h.lastPay ? ' · Last payment ' + inr(h.lastPay.amount) + ' (' + esc(h.lastPay.method) + ', ' + fmtShort(h.lastPay.date) + ')' : ' · No payments recorded') + (h.cancelled ? ' · ' + h.cancelled + ' cancelled' : '') + '</p>' +
       (withFill ? '<button type="button" class="btn sm" id="rpfill">' + icon('user') + 'Fill guest details</button>' : '') + '</div>';
+  }
+
+
+  /* ---------- Version 2.1.7: repeat guests — reuse ID from the earlier stay ----------
+     Same mobile (last 10 digits) AND same first name (or no name typed yet) = same person.
+     Copies the main guest's ID type/number, DOB, address, passport details and ID photos (ID front, ID back, Passport;
+     not visa or guest photo — those change per trip). A photo still on this phone is copied as a new file and uploads
+     to the new booking's Drive folder. A photo that is only in Drive is linked (refUrl), never given a driveId,
+     so deleting it here can never delete the original from Drive. Only runs when the main guest has no ID photo yet. */
+  var REUSE_KINDS = ['ID front', 'ID back', 'Passport'];
+  function firstName(n) { return String(n || '').toLowerCase().replace(/[^a-zऀ-ॿ\s]/g, ' ').trim().split(/\s+/)[0] || ''; }
+  function sameGuestName(a, b) { var x = firstName(a), y = firstName(b); return !x || !y || x === y; }
+  function mainGuest(b) { var gs = A.guestsOf(b); return gs.filter(function (g) { return g.primary; })[0] || gs[0] || null; }
+  function reusableDocs(g) { return liveDocs(g || {}).filter(function (d) { return REUSE_KINDS.indexOf(d.kind) >= 0 && (d.local !== false || d.driveUrl || d.refUrl); }); }
+  function earlierIdSource(b, name) {
+    var key = last10(b.phone); if (!key) return null;
+    var nm = name === undefined ? b.guestName : name;
+    var list = data.bookings.filter(function (x) { return x.id !== b.id && last10(x.phone) === key && x.status !== 'Enquiry'; })
+      .sort(function (x, y) { return String(x.checkIn) < String(y.checkIn) ? 1 : -1; });
+    var best = null;
+    for (var i = 0; i < list.length; i++) {
+      var x = list[i], g = mainGuest(x) || {};
+      if (!sameGuestName(nm, g.name || x.guestName)) continue;
+      var docs = reusableDocs(g), idNo = g.idNumber || x.idValue || g.passportNo;
+      if (docs.length) return { b: x, g: g, docs: docs };
+      if (idNo && !best) best = { b: x, g: g, docs: [] };
+    }
+    return best;
+  }
+  function reuseEarlierId(b, src) {
+    src = src || earlierIdSource(b); if (!src) return Promise.resolve(0);
+    if (!b.guests || !b.guests.length) A.migrateGuests(b);
+    var g = mainGuest(b); if (!g || liveDocs(g).length) return Promise.resolve(0);
+    var sg = src.g, sb = src.b, n = 0;
+    if (!String(b.idValue || '').trim() && (sg.idNumber || sb.idValue)) { b.idType = sg.idType || sb.idType || b.idType; b.idValue = sg.idNumber || sb.idValue; }
+    g.idType = b.idType; g.idNumber = b.idValue;
+    ['dob', 'gender', 'address', 'surname', 'givenName', 'passportNo', 'passportPlace', 'passportIssue', 'passportExpiry'].forEach(function (k) { if (sg[k] && !g[k]) g[k] = sg[k]; });
+    if (!b.gender && g.gender) b.gender = g.gender; if (!b.address && g.address) b.address = g.address;
+    g.docs = g.docs || [];
+    return src.docs.reduce(function (p, d) {
+      return p.then(function () {
+        var id = 'doc-' + uid(), ext = (String(d.name || '').match(/\.(\w+)$/) || [])[1] || (/pdf/.test(d.mime) ? 'pdf' : 'jpg');
+        var rec = { id: id, kind: d.kind, mime: d.mime, size: d.size, w: d.w, h: d.h, createdAt: nowISO(),
+          name: A.cleanName((b.no || '') + ' ' + (g.name || 'Guest') + ' ' + d.kind + ' ' + id.slice(-4)) + '.' + ext,
+          reusedFrom: { bookingId: sb.id, no: sb.no || '', docId: d.id } };
+        return (d.local !== false ? fileGet(d.id).catch(function () { return null; }) : Promise.resolve(null)).then(function (bl) {
+          if (bl) return filePut(id, bl).then(function () { rec.local = true; g.docs.push(rec); n++; });
+          var url = d.driveUrl || d.refUrl; if (!url) return;
+          rec.local = false; rec.refUrl = url; rec.refDriveId = d.driveId || d.refDriveId || ''; g.docs.push(rec); n++;
+        });
+      });
+    }, Promise.resolve()).then(function () { g.idFrom = sb.no || sb.id; b.updatedAt = nowISO(); return n; });
   }
 
   /* ---------- Version 2.0: icons (drawn in index.html, so they work offline) ---------- */
@@ -737,6 +789,8 @@
       fb.onclick = function () {
         /* newest non-empty value of each field across the guest's bookings */
         var f1 = $('#bf'), hist = h.list.slice().sort(function (a, b) { return String(a.checkIn) < String(b.checkIn) ? 1 : -1; });
+        /* 2.1.7: same phone can be a family; prefer stays of the person whose first name is typed */
+        var same = hist.filter(function (x) { return sameGuestName(f1.elements.guestName.value, (mainGuest(x) || {}).name || x.guestName); }); if (same.length) hist = same;
         function pick(fn) { for (var i = 0; i < hist.length; i++) { var v = fn(hist[i], A.guestsOf(hist[i]).filter(function (g) { return g.primary; })[0] || {}); if (v && String(v).trim()) return v; } return ''; }
         var src = { checkIn: hist[0].checkIn, idValue: pick(function (x, g) { return x.idValue || g.idNumber; }) };
         var vals = { guestName: pick(function (x) { return x.guestName; }), email: pick(function (x) { return x.email; }), nationality: pick(function (x) { return x.nationality; }), country: pick(function (x) { return x.country; }),
@@ -747,6 +801,12 @@
         }
         fb.disabled = true; fb.innerHTML = icon('check') + 'Details filled'; toast('Guest details filled from earlier stays');
       };
+      /* 2.1.7: new booking + same person (first name matches or not typed) -> fill without asking */
+      var src = formState.isNew && earlierIdSource({ id: formState.b.id, phone: f0.elements.phone.value }, f0.elements.guestName.value);
+      if (src && formState.autoFilled !== last10(f0.elements.phone.value)) {
+        formState.autoFilled = last10(f0.elements.phone.value); fb.click();
+        box.insertAdjacentHTML('beforeend', '<p class="small ok">' + icon('check') + 'Name and ID filled from ' + esc(src.b.no || 'earlier stay') + (src.docs.length ? '. ' + src.docs.length + ' ID photo' + (src.docs.length > 1 ? 's are' : ' is') + ' copied to this booking when you save' : '') + '. Change anything that is different.</p>');
+      }
     }
     var rpT; $('#bf').elements.phone.addEventListener('input', function () { clearTimeout(rpT); rpT = setTimeout(drawRepeat, 250); });
     drawRepeat();
@@ -1028,7 +1088,10 @@
         /* photos added or uploaded while this form was open stay on the booking */
         if (i >= 0) { A.keepDocs(b, data.bookings[i]); data.bookings[i] = b; } else data.bookings.push(b);
       }
-      save().then(function () { toast('Booking saved' + (missingBits(b).length ? ' (still to add: ' + missingBits(b).join(', ') + ')' : '')); location.replace('#/guest/' + b.id); });
+      var isNewB = formState.isNew;
+      (isNewB ? reuseEarlierId(b).catch(function () { return 0; }) : Promise.resolve(0)).then(function (nId) {
+        return save().then(function () { toast('Booking saved' + (nId ? ' · ID photo' + (nId > 1 ? 's' : '') + ' copied from ' + (mainGuest(b).idFrom || 'earlier stay') : '') + (missingBits(b).length ? ' (still to add: ' + missingBits(b).join(', ') + ')' : '')); location.replace('#/guest/' + b.id); });
+      });
     };
     var del = $('#del');
     if (del) del.onclick = function () { deleteBooking(formState.b.id); };
@@ -1154,6 +1217,12 @@
       '<button class="btn danger" id="delb">Delete booking</button>';
     return {
       title: 'Guest details', html: html, back: '#/bookings', tab: 'bookings', after: function () {
+        var rb = $('#reuseId');
+        if (rb) rb.onclick = function () {
+          rb.disabled = true; var bk = booking(b.id);
+          reuseEarlierId(bk).then(function (n) { return save().then(function () { toast(n ? n + ' ID photo' + (n > 1 ? 's' : '') + ' copied from ' + mainGuest(bk).idFrom : 'Nothing to copy'); render(); }); })
+            .catch(function (e) { rb.disabled = false; toast('Could not copy the ID: ' + e.message, true); });
+        };
         $$('[data-st]').forEach(function (btn) {
           btn.onclick = function () {
             var st = btn.dataset.st;
@@ -1248,8 +1317,14 @@
           '<br><small>' + esc(g.nationality === 'Foreign' ? (g.country || 'Foreign') + ' · Passport ' + (maskVal(g.passportNo) || '—') : (g.idType || 'ID') + ' ' + (maskVal(g.idNumber) || '— not entered')) + '</small>' +
           '<br><small>' + docs.length + ' document' + (docs.length === 1 ? '' : 's') + (docs.length ? ' · ' + up + ' in Drive' : '') + '</small>' + (fc ? '<br>' + fc : '') + '</div><span class="chev">›</span></a>';
       }).join('') +
+      reuseBtn(b) +
       '<div class="actions" style="margin-top:10px"><a class="btn" href="#/gx/' + b.id + '/new">' + icon('plus') + 'Add guest</a>' +
       (A.isForeignBooking(b) ? '<a class="btn" href="#/formc/' + b.id + '">Form C helper</a>' : '') + '</div></div>';
+  }
+  function reuseBtn(b) {
+    var g = mainGuest(b); if (!g || liveDocs(g).length || A.isCancelled(b)) return '';
+    var src = earlierIdSource(b); if (!src || !src.docs.length) return '';
+    return '<button type="button" class="btn sm primary" id="reuseId" style="margin-top:8px">' + icon('user') + 'Use ID photo' + (src.docs.length > 1 ? 's' : '') + ' from ' + esc(src.b.no || 'earlier stay') + ' (' + fmtShort(src.b.checkIn) + ')</button>';
   }
   function findGuest(b, gid) { return A.guestsOf(b).filter(function (g) { return g.id === gid; })[0]; }
 
@@ -1381,9 +1456,9 @@
           box.innerHTML = (waiting && data.meta.lastUploadError ? '<div class="warn">Last Drive upload failed: ' + esc(data.meta.lastUploadError) + '. It retries at the next sync (tap Sync now).</div>' : '') +
             (waiting && !S().syncUrl ? '<div class="warn">Cloud sync is not set up, so photos stay on this device only.</div>' : '') + docs.map(function (d) {
             return '<div class="doc" data-doc="' + d.id + '"><div class="thumb" id="t-' + d.id + '">' + (/pdf/.test(d.mime) ? '<span>PDF</span>' : '<span>…</span>') + '</div>' +
-              '<div class="dmeta"><b>' + esc(d.kind) + '</b><small>' + (d.driveId ? 'In Drive ✓' : 'Uploads at next sync') + '</small></div>' +
+              '<div class="dmeta"><b>' + esc(d.kind) + '</b><small>' + (d.refUrl ? 'From ' + esc((d.reusedFrom || {}).no || 'earlier stay') + ' · in Drive' : (d.reusedFrom ? 'Copied from ' + esc(d.reusedFrom.no || 'earlier stay') + ' · ' : '') + (d.driveId ? 'In Drive ✓' : 'Uploads at next sync')) + '</small></div>' +
               '<div class="dact">' + (d.local !== false ? '<button type="button" class="btn sm" data-view="' + d.id + '">View</button><button type="button" class="btn sm" data-share="' + d.id + '">Share</button>' : '') +
-              (d.driveUrl ? '<a class="btn sm" target="_blank" rel="noopener" href="' + esc(d.driveUrl) + '">Drive</a>' : '') + '<button type="button" class="btn sm danger" data-deldoc="' + d.id + '">✕</button></div></div>';
+              (d.driveUrl || d.refUrl ? '<a class="btn sm" target="_blank" rel="noopener" href="' + esc(d.driveUrl || d.refUrl) + '">Drive</a>' : '') + '<button type="button" class="btn sm danger" data-deldoc="' + d.id + '">✕</button></div></div>';
           }).join('');
           docs.forEach(function (d) {
             if (d.local === false || /pdf/.test(d.mime)) { if (d.local === false) $('#t-' + d.id).innerHTML = '<span>Drive</span>'; return; }
@@ -1398,7 +1473,8 @@
           });
           $$('[data-deldoc]').forEach(function (x) {
             x.onclick = function () {
-              if (!confirm('Delete this document?' + ' It is also removed from Google Drive at the next sync.')) return;
+              var d0 = (g.docs || []).filter(function (y) { return y.id === x.dataset.deldoc; })[0];
+              if (!confirm('Delete this document?' + (d0 && d0.refUrl ? ' It is only a link to the earlier booking; that photo stays in Drive.' : ' It is also removed from Google Drive at the next sync.'))) return;
               var d = (g.docs || []).filter(function (y) { return y.id === x.dataset.deldoc; })[0];
               d.deleted = true; d.deletedAt = nowISO(); fileDel(d.id).catch(function () {});
               var lg2 = liveGuest(), ld = lg2 && (lg2.docs || []).filter(function (y) { return y.id === d.id; })[0];
