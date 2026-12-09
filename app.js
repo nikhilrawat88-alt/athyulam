@@ -2,7 +2,7 @@
 (function () {
   'use strict';
   var A = AH, inr = A.inr, num = A.num, r2 = A.r2;
-  var APP_VERSION = '2.2.0';
+  var APP_VERSION = '2.2.1';
 
   /* ---------- tiny helpers ---------- */
   function $(s, el) { return (el || document).querySelector(s); }
@@ -213,7 +213,7 @@
      so another device that syncs later learns about the deletion instead of bringing the record back. */
   var DEVICE_KEYS = ['pinHash', 'pinSalt', 'syncToken', 'syncUrl', 'autoSync', 'lockMinutes', 'settingsAt'];
   var known = {}, knownSettings = '', resetting = false;
-  function fp(x) { return JSON.stringify(x, function (k, v) { return k === 'updatedAt' || k === 'local' || k === 'driveUrl' ? undefined : v; }); }
+  function fp(x) { return JSON.stringify(x, function (k, v) { return k === 'updatedAt' || k === 'local' || k === 'driveUrl' || k === '_srv' ? undefined : v; }); }
   function settingsFp(st) { var o = {}; Object.keys(st || {}).sort().forEach(function (k) { if (DEVICE_KEYS.indexOf(k) < 0) o[k] = st[k]; }); return JSON.stringify(o); }
   function trackInit() {
     known = {};
@@ -227,12 +227,12 @@
       (data[k] || []).forEach(function (r) {
         if (!r || !r.id) return;
         var key = k + ':' + r.id, f = fp(r); seen[key] = 1;
-        if (known[key] !== f) { r.updatedAt = now; if (!r.createdAt) r.createdAt = now; known[key] = f; }
+        if (known[key] !== f) { r.updatedAt = now; if (!r.createdAt) r.createdAt = now; known[key] = f; if (data.meta) (data.meta.dirty = data.meta.dirty || {})[key] = now; } /* 2.2.1: dirty = changed on this phone, not yet at the Sheet */
       });
     });
     Object.keys(known).forEach(function (key) { if (!seen[key]) { if (!resetting) data.deleted[key.split(':').slice(1).join(':')] = now; delete known[key]; } });
     var sf = settingsFp(data.settings);
-    if (sf !== knownSettings) { data.settings.settingsAt = now; knownSettings = sf; }
+    if (sf !== knownSettings) { data.settings.settingsAt = now; knownSettings = sf; if (data.meta) data.meta.dirtySettings = now; }
   }
   function save(skipSync) {
     trackChanges();
@@ -3174,7 +3174,7 @@
             if (!confirm('Replace ALL data on this phone with this backup (' + j.bookings.length + ' bookings)? This cannot be undone.')) return;
             var keep = { pinHash: data.settings.pinHash, pinSalt: data.settings.pinSalt, syncToken: data.settings.syncToken, syncUrl: data.settings.syncUrl };
             data.settings = Object.assign(defaultSettings(), j.settings || {}, keep);
-            data.bookings = j.bookings || []; data.payments = j.payments || []; data.expenses = j.expenses || []; data.queries = j.queries || []; A.migrateEnquiries(data); relink4BHK(data.settings);
+            data.bookings = j.bookings || []; data.payments = j.payments || []; data.expenses = j.expenses || []; data.queries = j.queries || []; data.meta.srvGen = ''; data.meta.syncCut = ''; A.migrateEnquiries(data); relink4BHK(data.settings);
             save().then(function () { $('#rmsg').innerHTML = '<div class="ok">Restored ' + data.bookings.length + ' bookings.</div>'; });
           });
         };
@@ -3212,7 +3212,7 @@
           var typed = prompt('This clears every booking, payment, expense and query from THIS device only. Your Google Sheet and other devices keep them, and the next sync downloads them again. Type CLEAR to confirm.');
           if (typed !== 'CLEAR') return toast('Nothing cleared.');
           resetting = true;
-          data.bookings = []; data.payments = []; data.expenses = []; data.queries = []; data.deleted = {};
+          data.bookings = []; data.payments = []; data.expenses = []; data.queries = []; data.deleted = {}; data.meta.srvGen = ''; data.meta.syncCut = ''; data.meta.dirty = {};
           save(true).then(function () { resetting = false; data.settings.settingsAt = ''; knownSettings = settingsFp(data.settings); toast('This device is cleared. Tap Sync now to download your records.'); render(); });
         };
       }
@@ -3425,14 +3425,29 @@
     if (!s.syncUrl || !s.syncToken) { if (manual) toast('Enter the web app URL and sync key first.', true); return; }
     if (!navigator.onLine) { if (manual) toast('You are offline. Data is safe on the phone; sync later.', true); return; }
     if (syncing) { syncAgain = true; return; } syncing = true; syncAgain = false; syncDot();
-    var body = JSON.stringify({ token: s.syncToken, action: 'sync', sentAt: nowISO(), appVersion: APP_VERSION,
-      data: { settings: Object.assign({}, s, { pinHash: '', pinSalt: '', syncToken: '' }), bookings: data.bookings, payments: data.payments, expenses: data.expenses, queries: data.queries, deleted: data.deleted || {} } });
+    /* 2.2.1: send only what changed since the last sync (full copy the first time, after a restore/clear, once a day,
+       or when the Sheet asks). Needs Code.gs 2.2.1; with an older Code.gs every sync stays a full copy. */
+    trackChanges();
+    var m0 = data.meta, quick = quickNext; quickNext = false;
+    var full = !m0.srvGen || !m0.syncCut || !m0.lastFullAt || (Date.now() - new Date(m0.lastFullAt).getTime()) > 864e5;
+    var cut = nowISO(), dirty = m0.dirty = m0.dirty || {}, sentD = Object.assign({}, dirty), sentS = m0.dirtySettings || '';
+    var pickK = function (k) { return full ? data[k] : (data[k] || []).filter(function (r) { return dirty[k + ':' + r.id]; }); };
+    var body = JSON.stringify({ token: s.syncToken, action: 'sync', sentAt: nowISO(), appVersion: APP_VERSION, delta: !full, quick: quick, since: full ? '' : (m0.srvSince || ''), gen: m0.srvGen || '',
+      data: { settings: full || sentS ? Object.assign({}, s, { pinHash: '', pinSalt: '', syncToken: '' }) : {}, bookings: pickK('bookings'), payments: pickK('payments'), expenses: pickK('expenses'), queries: pickK('queries'), deleted: data.deleted || {} } });
+    lastSyncBytes = body.length;
     fetch(s.syncUrl, { method: 'POST', body: body, redirect: 'follow' })
       .then(function (r) { return r.text(); })
       .then(function (t) {
         var j; try { j = JSON.parse(t); } catch (e) { throw new Error('Unexpected reply from Google. Check the web app is deployed with access “Anyone”.'); }
+        if (j.needFull) { data.meta.srvGen = ''; data.meta.syncCut = ''; syncAgain = true; return; } /* the Sheet lost its copy or was reset: send everything */
         if (!j.ok) throw new Error(j.error || 'Sync rejected');
         data.meta.lastSync = nowISO(); data.meta.lastSyncError = '';
+        if (j.gen && j.since) { data.meta.srvGen = j.gen; data.meta.srvSince = j.since; data.meta.syncCut = cut; if (full) data.meta.lastFullAt = cut; }
+        else { data.meta.srvGen = ''; } /* older Code.gs: keep sending full copies */
+        /* what was sent is at the Sheet now; anything changed again while sending stays marked */
+        var dd = data.meta.dirty || {}; Object.keys(sentD).forEach(function (k) { if (dd[k] === sentD[k]) delete dd[k]; });
+        if (full) Object.keys(dd).forEach(function (k) { if (dd[k] <= cut) delete dd[k]; });
+        if ((data.meta.dirtySettings || '') === sentS || full) data.meta.dirtySettings = (data.meta.dirtySettings || '') > cut ? data.meta.dirtySettings : '';
         if (j.data) applyServer(j.data);
         if (j.ext && Array.isArray(j.ext.blocks)) data.ext = j.ext;
         Object.keys(j.folders || {}).forEach(function (id) { var bk = booking(id); if (bk) bk.driveUrl = j.folders[id]; });
@@ -3559,12 +3574,13 @@
     }).catch(function (e) { toast(e.message || String(e), true); }).then(done);
   }
   /* Wait for any sync already running (it may carry an older copy), then send this phone's latest copy and wait for it. */
+  var quickNext = false, lastSyncBytes = 0;
   function waitSync() {
     return new Promise(function (res) {
       var n = 0;
       (function before() {
         if ((syncing || syncAgain) && n++ < 240) return setTimeout(before, 250);
-        clearTimeout(syncTimer); syncNow(false); n = 0;
+        clearTimeout(syncTimer); quickNext = true; syncNow(false); n = 0; /* quick: the Sheet skips rebuilding its tabs */
         (function after() { if ((syncing || syncAgain) && n++ < 240) return setTimeout(after, 250); res(); })();
       })();
     });
