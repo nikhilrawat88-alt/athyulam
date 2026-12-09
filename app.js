@@ -2,7 +2,7 @@
 (function () {
   'use strict';
   var A = AH, inr = A.inr, num = A.num, r2 = A.r2;
-  var APP_VERSION = '2.1.7';
+  var APP_VERSION = '2.2.0';
 
   /* ---------- tiny helpers ---------- */
   function $(s, el) { return (el || document).querySelector(s); }
@@ -194,6 +194,14 @@
         moved++;
       }
       if (!data.meta.v17) { data.meta.v17 = nowISO(); data.settings.mealRates = data.settings.mealRates || { Breakfast: 0, Lunch: 0, Dinner: 0 }; moved++; }
+      if (!data.meta.v220) {
+        data.meta.v220 = nowISO();
+        (data.settings.guestPages || []).forEach(function (g) {
+          if (!String(g.rules || '').trim()) g.rules = HOUSE_RULES.concat(/villa|jolly/i.test((g.label || '') + ' ' + (g.name || '')) ? ['Maximum 4 guests in the 2BHK Mini Villa.'] : []).join('\n');
+          if (!String(g.menuNote || '').trim()) g.menuNote = MENU_NOTE;
+        });
+        moved++;
+      }
       if (!data.meta.v16) { data.meta.v16 = nowISO(); data.settings.autoReviewEmail = false; data.settings.customFields = data.settings.customFields || []; moved++; }
       data.deleted = data.deleted || {};
       trackInit();
@@ -259,6 +267,14 @@
   function booking(id) { return data.bookings.filter(function (b) { return b.id === id; })[0]; }
   function query(id) { return (data.queries || []).filter(function (q) { return q.id === id; })[0]; }
   function calc(b) { return A.calc(b, data.payments); }
+  /* 2.2.0: once a tax invoice exists the bill is locked. Changing it needs "Revise invoice" with a reason (kept in invoiceRevisions). */
+  function invoiceLocked(b) { return !!(b && b.invoiceNo && !b.invoiceOpen); }
+  function moneyKey(b) { var c = calc(b); return [c.total, c.taxable, c.gst, c.room, c.food, c.additional, c.discount, b.checkIn, b.checkOut, A.roomIds(b).join(','), b.status].join('|'); }
+  /* what a ready PDF was made from: if any of it changes, the PDF is thrown away and made again */
+  function docStamp(b) {
+    var lb = booking(b.id) || b;
+    return moneyKey(lb) + '|' + lb.guestName + '|' + lb.phone + '|' + A.paymentsFor(lb, data.payments).map(function (p) { return p.id + ':' + p.amount; }).join(',');
+  }
   function statusClass(s) { return 'st-' + String(s).toLowerCase().replace(/\s/g, '-'); }
   function flagLabel(f) {
     return { overdue: 'Overdue', 'no-advance': 'No advance yet', pending: 'Balance pending', overpaid: 'Overpaid', 'due-today': 'Due today', 'refund-due': 'Refund due', 'fee-due': 'Fee due' }[f] || '';
@@ -366,8 +382,8 @@
      to the new booking's Drive folder. A photo that is only in Drive is linked (refUrl), never given a driveId,
      so deleting it here can never delete the original from Drive. Only runs when the main guest has no ID photo yet. */
   var REUSE_KINDS = ['ID front', 'ID back', 'Passport'];
-  function firstName(n) { return String(n || '').toLowerCase().replace(/[^a-zऀ-ॿ\s]/g, ' ').trim().split(/\s+/)[0] || ''; }
-  function sameGuestName(a, b) { var x = firstName(a), y = firstName(b); return !x || !y || x === y; }
+  function nameKey(n) { return String(n || '').toLowerCase().replace(/[^a-zऀ-ॿ\s]/g, ' ').trim().split(/\s+/)[0] || ''; }
+  function sameGuestName(a, b) { var x = nameKey(a), y = nameKey(b); return !x || !y || x === y; }
   function mainGuest(b) { var gs = A.guestsOf(b); return gs.filter(function (g) { return g.primary; })[0] || gs[0] || null; }
   function reusableDocs(g) { return liveDocs(g || {}).filter(function (d) { return REUSE_KINDS.indexOf(d.kind) >= 0 && (d.local !== false || d.driveUrl || d.refUrl); }); }
   function earlierIdSource(b, name) {
@@ -513,6 +529,8 @@
   function smsNo(phone) { var d = String(phone || '').replace(/\D/g, ''); return d.length === 10 ? '+91' + d : (d ? '+' + d : ''); }
   function waLink(phone, text) {
     var d = String(phone || '').replace(/\D/g, '');
+    if (/^00/.test(d)) d = d.slice(2);                    /* 0091 98… */
+    if (d.length === 11 && d.charAt(0) === '0') d = d.slice(1); /* 098… typed with the trunk 0 */
     if (d.length === 10) d = '91' + d;
     return 'https://wa.me/' + d + '?text=' + encodeURIComponent(text);
   }
@@ -545,6 +563,13 @@
     if (fd.length) out.push({ cls: 'red', text: fd.length + ' Form C departure entr' + (fd.length > 1 ? 'ies' : 'y') + ' to file (within 24 hours of leaving)', href: '#/formc/' + fd[0].id });
     var nid = data.bookings.filter(function (b) { return (b.status === 'Checked In' || (b.status === 'Confirmed' && b.checkIn === t)) && (A.guestCountGap(b) || A.docsMissing(b)); });
     if (nid.length) out.push({ cls: 'amber', text: nid.length + ' booking' + (nid.length > 1 ? 's' : '') + ' arriving or in-house with guests or ID photos missing', href: '#/guest/' + nid[0].id });
+    /* 2.2.0: guest messages due today */
+    var wl = data.bookings.filter(function (b) { return b.status === 'Checked In' && !b.welcomeSentAt && b.phone; });
+    if (wl.length) out.push({ cls: 'amber', text: wl.length + ' in-house guest' + (wl.length > 1 ? 's have' : ' has') + ' not got the welcome & house rules yet', href: '#/guest/' + wl[0].id });
+    var ob = data.bookings.filter(function (b) { return b.status === 'Checked In' && b.checkOut === t && !b.billMsgAt && b.phone; });
+    if (ob.length) out.push({ cls: 'amber', text: ob.length + ' guest' + (ob.length > 1 ? 's' : '') + ' leaving today: send the bill & payment link', href: '#/guest/' + ob[0].id });
+    var pa = data.bookings.filter(function (b) { return b.status === 'Confirmed' && b.checkIn === A.addDays(t, 1) && !b.preArrivalAt && b.phone; });
+    if (pa.length) out.push({ cls: 'amber', text: pa.length + ' arrival' + (pa.length > 1 ? 's' : '') + ' tomorrow: send the pre-arrival message', href: '#/guest/' + pa[0].id });
     var od = A.outstandingAll(data).filter(function (x) { return A.paymentFlags(x.b, x.c, t) === 'overdue'; });
     if (od.length) out.push({ cls: 'red', text: od.length + ' overdue balance' + (od.length > 1 ? 's' : '') + ' · ' + inr(A.sum(od, function (x) { return x.c.outstanding; })), href: '#/pending' });
     var na = A.futureBookings(data, t).filter(function (b) { return b.status === 'Confirmed' && b.checkIn <= A.addDays(t, 7) && calc(b).received <= 0; });
@@ -658,6 +683,7 @@
     /* Existing amounts are kept as they are (auto only when the line was auto-priced and not changed by hand). */
     copy.rooms = A.roomsOf(copy).map(function (r) { return { roomId: r.roomId, charge: r.charge, gstRate: r.gstRate, auto: r.auto === true }; });
     copy.charges = A.chargeLines(copy).map(function (x) { return JSON.parse(JSON.stringify(x)); }); copy.custom = copy.custom || {};
+    if (invoiceLocked(b)) copy.rooms.forEach(function (r) { r.auto = false; }); /* a locked bill never re-prices from the tariff */
     var mg = A.guestsOf(copy).filter(function (g) { return g.primary; })[0] || A.guestsOf(copy)[0] || {}; copy.gender = copy.gender || mg.gender || ''; copy.address = copy.address || mg.address || '';
     formState = { b: copy, errors: {}, isNew: false };
     return bookingForm('Edit booking');
@@ -665,7 +691,9 @@
   function bookingForm(title) {
     var b = formState.b, e = formState.errors, s = S();
     var idHint = s.idMode === 'full' ? 'Kept in full for the guest register; shown only as the last 4.' : 'Only the last 4 characters are kept, e.g. 4821.';
+    var lockedForm = !formState.isNew && invoiceLocked(booking(b.id)), lk = lockedForm ? ' locked' : '';
     var html = (b.queryId ? '<div class="ok">Converted from a query. The guest details are filled in — add the room, dates and charges, then save.</div>' : '') +
+      (lockedForm ? '<div class="warn">' + icon('receipt') + 'Tax invoice <b>' + esc(b.invoiceNo) + '</b> is issued, so dates, rooms, food, discount and GST are locked. To change them, open the booking and tap <b>Revise invoice</b> (the reason is kept for your CA). Guest details and notes can still be edited.</div>' : '') +
       '<form id="bf" novalidate>' +
       '<nav class="formnav noprint">' + [['fg-guest', 'Guest'], ['fg-stay', 'Stay'], ['fg-food', 'Food'], ['fg-bill', 'Bill'], formState.isNew ? ['fg-pay', 'Payment'] : null, ['fg-notes', 'Notes']].filter(Boolean).map(function (x) { return '<button type="button" data-jump="' + x[0] + '">' + x[1] + '</button>'; }).join('') + '</nav>' +
       '<p class="small">Every field is optional. Fill in what you have now and the rest later; the booking shows “Incomplete” until name, mobile, dates and room are in.</p>' +
@@ -684,7 +712,7 @@
       '<div class="two">' + field('Adults', '<input name="adults" type="number" inputmode="numeric" min="0" value="' + esc(b.adults) + '">', e.adults) +
       field('Children', '<input name="children" type="number" inputmode="numeric" min="0" value="' + esc(b.children) + '">', e.children) + '</div></div>' +
 
-      '<div class="card" id="fg-stay"><h3>' + icon('bed') + 'Stay</h3>' +
+      '<div class="card' + lk + '" id="fg-stay"><h3>' + icon('bed') + 'Stay</h3>' +
       '<div class="two">' + field('Check-in', '<input name="checkIn" type="date" value="' + esc(b.checkIn) + '">', e.checkIn) +
       field('Check-out', '<input name="checkOut" type="date" value="' + esc(b.checkOut) + '">', e.checkOut) + '</div>' +
       '<div class="nights" id="nights"></div>' +
@@ -694,13 +722,13 @@
       field('Status', '<select name="status">' + options(A.STATUSES.concat(A.STATUSES.indexOf(b.status) < 0 ? [b.status] : []), b.status) + '</select>') + '</div>' +
       '<div id="overlap"></div></div>' +
 
-      '<div class="card" id="fg-food"><h3>' + icon('food') + 'Food & services (day by day)</h3>' +
+      '<div class="card' + lk + '" id="fg-food"><h3>' + icon('food') + 'Food & services (day by day)</h3>' +
       '<p class="small">Tick a meal to charge it: persons fill in from the guests on the booking and the price from your meal rates (More → Settings). Change any number by hand. Days with nothing on them are left off the bill.</p>' +
       '<div id="quickMeals" class="actions"></div><div id="daysBox"></div>' +
       '<details class="fld" id="wholeBox"' + ((b.charges || []).some(function (c) { return !(num(c.day) > 0); }) ? ' open' : '') + '><summary>Other charges for the whole stay (not day-wise)</summary><div id="chargesBox"></div><div class="actions"><button type="button" class="btn sm" id="addCharge">' + icon('plus') + 'Add charge</button></div></details>' +
       '</div>' +
 
-      '<div class="card" id="fg-bill"><h3>' + icon('receipt') + 'Discount, commission & GST (₹)</h3>' +
+      '<div class="card' + lk + '" id="fg-bill"><h3>' + icon('receipt') + 'Discount, commission & GST (₹)</h3>' +
       '<div class="two">' + field('Room charges (total)', '<input name="roomTotalView" readonly tabindex="-1" value="">', e.room, 'Sum of the room lines above.') +
       field('Food & services (total)', '<input name="extrasView" readonly tabindex="-1" value="">') + '</div>' +
       '<div class="two">' + field('Discount', '<input name="discount" type="number" inputmode="decimal" min="0" step="any" value="' + esc(b.discount) + '">', e.discount) +
@@ -802,10 +830,13 @@
         fb.disabled = true; fb.innerHTML = icon('check') + 'Details filled'; toast('Guest details filled from earlier stays');
       };
       /* 2.1.7: new booking + same person (first name matches or not typed) -> fill without asking */
-      var src = formState.isNew && earlierIdSource({ id: formState.b.id, phone: f0.elements.phone.value }, f0.elements.guestName.value);
-      if (src && formState.autoFilled !== last10(f0.elements.phone.value)) {
+      var nm0 = f0.elements.guestName.value, src = formState.isNew && earlierIdSource({ id: formState.b.id, phone: f0.elements.phone.value }, nm0);
+      /* 2.2.0: fill for every returning guest with the same first name (or no name typed yet), even if no ID was kept */
+      var same0 = formState.isNew && h.list.filter(function (x) { return sameGuestName(nm0, (mainGuest(x) || {}).name || x.guestName); }).sort(function (a, b2) { return String(a.checkIn) < String(b2.checkIn) ? 1 : -1; })[0];
+      if ((src || same0) && formState.autoFilled !== last10(f0.elements.phone.value)) {
         formState.autoFilled = last10(f0.elements.phone.value); fb.click();
-        box.insertAdjacentHTML('beforeend', '<p class="small ok">' + icon('check') + 'Name and ID filled from ' + esc(src.b.no || 'earlier stay') + (src.docs.length ? '. ' + src.docs.length + ' ID photo' + (src.docs.length > 1 ? 's are' : ' is') + ' copied to this booking when you save' : '') + '. Change anything that is different.</p>');
+        var from0 = (src && src.b.no) || (same0 && same0.no) || 'earlier stay';
+        box.insertAdjacentHTML('beforeend', '<p class="small ok">' + icon('check') + (src ? 'Name and ID' : 'Name and details') + ' filled from ' + esc(from0) + (src && src.docs.length ? '. ' + src.docs.length + ' ID photo' + (src.docs.length > 1 ? 's are' : ' is') + ' copied to this booking when you save' : '') + '. Change anything that is different.</p>');
       }
     }
     var rpT; $('#bf').elements.phone.addEventListener('input', function () { clearTimeout(rpT); rpT = setTimeout(drawRepeat, 250); });
@@ -1076,6 +1107,13 @@
       b.rooms = b.rooms.filter(function (r) { return r.roomId; });
       b.rooms.forEach(function (r) { r.charge = r2(r.charge); if (r.auto !== true) delete r.auto; });
       b.room = A.roomTotal(b); b.roomId = (b.rooms[0] || {}).roomId || '';
+      if (!formState.isNew) {
+        var orig0 = booking(b.id);
+        if (orig0 && invoiceLocked(orig0) && moneyKey(orig0) !== moneyKey(b)) {
+          $('#errsum').innerHTML = '<div class="warn">Invoice ' + esc(orig0.invoiceNo) + ' is issued, so the bill cannot change here. Nothing was saved. Open the booking → Revise invoice, give the reason, then edit.</div>';
+          $('#errsum').scrollIntoView({ block: 'center' }); return;
+        }
+      }
       syncPrimaryGuest(b);
       var pays = (formState.pays || []).filter(function (p) { return num(p.amount) > 0; });
       if (formState.isNew) {
@@ -1145,10 +1183,13 @@
             var hay = [b.no, b.guestName, b.phone, roomsLabel(b), b.source, A.guestsOf(b).map(function (g) { return g.name + ' ' + (g.idNumber || '') + ' ' + (g.passportNo || ''); }).join(' '), b.checkIn, b.checkOut, fmtDate(b.checkIn), b.country, b.notes].join(' ').toLowerCase();
             return hay.indexOf(q) >= 0;
           }).sort(function (a, b) { return a.checkIn < b.checkIn ? 1 : -1; });
-          $('#list').innerHTML = '<div class="count">' + list.length + ' booking' + (list.length === 1 ? '' : 's') + '</div>' +
-            (list.length ? list.map(function (b) { return bookingCard(b, { phone: true }); }).join('') : empty(data.bookings.length ? 'No bookings match your search.' : 'No bookings yet. Add your first one.', '<a class="btn primary" href="#/new">Add booking</a>'));
+          /* 2.2.0: newest 50 first; "Show more" adds 50 at a time (drawing all cards made the list slow) */
+          var shown = list.slice(0, listFilter.limit || 50);
+          $('#list').innerHTML = '<div class="count">' + list.length + ' booking' + (list.length === 1 ? '' : 's') + (shown.length < list.length ? ' · showing ' + shown.length : '') + '</div>' +
+            (list.length ? shown.map(function (b) { return bookingCard(b, { phone: true }); }).join('') + (shown.length < list.length ? '<button class="btn" id="more50">Show ' + Math.min(50, list.length - shown.length) + ' more</button>' : '') : empty(data.bookings.length ? 'No bookings match your search.' : 'No bookings yet. Add your first one.', '<a class="btn primary" href="#/new">Add booking</a>'));
         }
-        $('#q').oninput = function () { listFilter.q = this.value; draw(); };
+        var qT; $('#q').oninput = function () { var v = this.value; clearTimeout(qT); qT = setTimeout(function () { listFilter.q = v; listFilter.limit = 50; draw(); }, 180); };
+        $('#list').addEventListener('click', function (e) { if (e.target && e.target.id === 'more50') { listFilter.limit = (listFilter.limit || 50) + 50; draw(); } });
         $('#srcf').onchange = function () { listFilter.source = this.value; draw(); };
         $$('#stchips .chip').forEach(function (c) { c.onclick = function () { listFilter.status = c.dataset.v; $$('#stchips .chip').forEach(function (x) { x.classList.toggle('on', x === c); }); draw(); }; });
         draw();
@@ -1176,13 +1217,16 @@
       (flag ? '<div class="flag fl-' + flag + '">' + flagLabel(flag) + '</div>' : '') +
       (missingBits(b).length ? '<div class="flag fl-pending">Still to add: ' + esc(missingBits(b).join(', ')) + '</div>' : '') + '</div>' +
       '<div class="actions">' + actions + '<a class="btn" href="#/pay/' + b.id + '">Record payment</a><a class="btn" href="#/pay/' + b.id + '/refund">Record refund</a><a class="btn" href="#/edit/' + b.id + '">Edit</a></div>' +
-      historyCard(hist, false) + guestsCard(b) + fsCard(b, c) +
+      historyCard(hist, false) + welcomeCard(b) + guestsCard(b) + fsCard(b, c) +
       '<div class="card"><h3>Bill breakdown</h3>' +
       (A.isCancelled(b) ? row('Cancellation fee kept', inr(c.cancelFee)) : billRows(b, c)) +
       row('Total bill', inr(c.total), 'strong') + row('Received (payments − refunds)', inr(c.received)) + row(c.outstanding < 0 ? 'Refund due to guest' : 'Outstanding balance', inr(Math.abs(c.outstanding)), 'strong') +
       '<hr>' + row('Platform commission (your expense)', inr(c.commission), 'muted') + row('Net revenue after commission', inr(c.net), 'muted') + '</div>' +
-      '<div class="card"><h3>Payments</h3>' + (pays.length ? pays.map(function (p) {
-        return '<div class="pay"><div><b>' + (p.type === 'refund' ? '−' : '') + inr(p.amount) + '</b> ' + esc(p.method) + (p.type === 'refund' ? ' <span class="tag">refund</span>' : '') + '<br><small>' + fmtDate(p.date) + (p.ref ? ' · ' + esc(p.ref) : '') + '</small></div><button class="x" data-delpay="' + p.id + '" aria-label="Delete payment">✕</button></div>';
+      '<div class="card"><h3>Payments</h3>' + (pays.filter(function (p) { return !p.reversalOf; }).length ? pays.filter(function (p) { return !p.reversalOf; }).map(function (p) {
+        /* 2.2.0: a cancelled payment stays, crossed out; its reversal (same amount, minus) is kept beside it */
+        return '<div class="pay' + (p.cancelled ? ' payx' : '') + '"><div><b>' + (p.type === 'refund' ? '−' : '') + inr(p.amount) + '</b> ' + esc(p.method) + (p.type === 'refund' ? ' <span class="tag">refund</span>' : '') + '<br><small>' + fmtDate(p.date) + (p.ref ? ' · ' + esc(p.ref) : '') +
+          (p.cancelled ? '<br>Cancelled ' + fmtShort(String(p.cancelledAt || '').slice(0, 10)) + (p.cancelReason ? ': ' + esc(p.cancelReason) : '') + ' · reversed' : '') + '</small></div>' +
+          (p.cancelled ? '' : '<button class="btn sm" data-delpay="' + p.id + '">Cancel</button>') + '</div>';
       }).join('') : '<p class="small">No payments recorded yet.</p>') + '</div>' +
       (b.source !== 'Direct Booking' ? '<div class="card"><h3>Platform payout</h3><p class="small">If ' + esc(b.source) + ' collected money from the guest, record that as a payment with method "Online Platform". Then enter what actually reached your bank here.</p><div class="two">' +
         field('Payout received ₹', '<input id="po_amt" type="number" inputmode="decimal" step="any" value="' + esc(b.payoutReceived) + '">') +
@@ -1195,6 +1239,7 @@
       '<button class="btn primary" data-doc="confirmation">Send confirmation (PDF)</button>' +
       (b.status === 'Checked Out' && !b.imported ? '<button class="btn primary" data-doc="invoice">Send invoice + review request (PDF)</button>' : '') +
       '<a class="btn" href="#/bill/' + b.id + '/confirmation">View confirmation</a>' + (b.status === 'Checked Out' ? '<a class="btn" href="#/bill/' + b.id + '/invoice">View invoice</a>' : '') + '</div>' +
+      revisionHtml(b) +
       '<p class="small">' + (b.imported ? 'Imported from your old sheet' + ((b.oldInvoices || []).length ? ' · old invoice ' + esc(b.oldInvoices.join(', ')) : '') + '. No new invoice is made for old stays.' :
         (b.status === 'Checked Out' ? 'Tax invoice ' + esc(b.invoiceNo || '(numbered at the next sync)') + ' is saved in the booking’s Drive folder.' : 'The tax invoice is made automatically when you mark the guest Checked Out, then one tap sends it with the review request.')) +
       ' Send opens your share menu with the PDF attached: choose WhatsApp, then the guest. Needs internet and Sheet sync.</p></div>' +
@@ -1208,7 +1253,7 @@
         (S().autoReviewEmail ? row('Automatic email', !b.email ? 'No guest email' : 'Sent by your Sheet after the next sync') : '') +
         field('Permission to share their review on other platforms', '<select id="consent">' + options([{ id: '', name: 'Not asked yet' }, { id: 'Yes', name: 'Yes, may share' }, { id: 'No', name: 'No' }], b.reviewConsent || '') + '</select>') +
         field('Given via', '<select id="consentVia">' + options(['WhatsApp reply', 'Feedback form', 'In person', 'Email'], b.consentVia || 'WhatsApp reply') + '</select>') +
-        '<p class="small">Feedback-form answers fill this in on the Sheet automatically. Record WhatsApp "YES" replies here.</p></div>' : '') +
+        '<p class="small">Feedback-form answers fill this in on the Sheet automatically. Record WhatsApp "YES" replies here.</p>' + feedbackHtml(b) + '</div>' : '') +
       '<div class="card"><h3>Booking record</h3>' + row('Booking number', esc(b.no || '—')) + (b.invoiceNo ? row('Invoice number', esc(b.invoiceNo)) : '') + (b.billTo || b.billGstin ? row('Bill to', esc([b.billTo, b.billGstin].filter(Boolean).join(' · '))) : '') + (b.email ? row('Email', esc(b.email)) : '') +
       row('Rooms', esc(roomsLabel(b))) + row('Created', b.createdAt ? fmtDate(b.createdAt.slice(0, 10)) : '—') +
       row('Google Drive folder', b.driveUrl ? '<a href="' + esc(b.driveUrl) + '" target="_blank" rel="noopener">Open folder ›</a>' : (S().syncUrl ? 'Made at the next sync' : 'Needs Sheet sync')) +
@@ -1241,15 +1286,23 @@
               toast(st === 'Checked Out' ? 'Checked out — making the invoice…' : 'Status: ' + st); render();
               /* 2.1.5: invoice is made straight after check-out; the button turns into one tap to send it with the review request */
               if (st === 'Checked Out' && !b.imported) { var ib = $('[data-doc="invoice"]'); if (ib) sendDoc(b, 'invoice', ib, true); }
+              if (st === 'Checked In') prepareWelcome(booking(b.id) || b);
             });
           };
         });
+        bindRevision(b); bindWelcome(b); bindFeedback(b);
+        $$('[data-msg="prearrival"]').forEach(function (a) { a.addEventListener('click', function () { b.preArrivalAt = nowISO(); b.updatedAt = nowISO(); save(); }); });
+        $$('[data-msg="checkoutbill"]').forEach(function (a) { a.addEventListener('click', function () { b.billMsgAt = nowISO(); b.updatedAt = nowISO(); save(); }); });
         $$('[data-delpay]').forEach(function (btn) {
           btn.onclick = function () {
-            if (b.invoiceNo) return toast('An invoice (' + b.invoiceNo + ') has been issued for this stay, so its payments cannot be deleted. Record a refund instead.', true);
-            if (!confirm('Delete this payment record? This cannot be undone.')) return;
-            data.payments = data.payments.filter(function (p) { return p.id !== btn.dataset.delpay; });
-            b.updatedAt = nowISO(); save().then(function () { toast('Payment deleted'); render(); });
+            if (b.invoiceNo) return toast('An invoice (' + b.invoiceNo + ') has been issued for this stay, so its payments cannot be cancelled. Record a refund instead.', true);
+            var p0 = data.payments.filter(function (p) { return p.id === btn.dataset.delpay; })[0]; if (!p0 || p0.cancelled) return;
+            var why = prompt('Cancel this payment of ' + inr(p0.amount) + ' (' + p0.method + ')? It stays in the list, crossed out, and a minus entry balances it. Reason (required):');
+            if (why == null) return; if (!String(why).trim()) return toast('Please give a reason. Nothing was changed.', true);
+            var now = nowISO();
+            p0.cancelled = true; p0.cancelledAt = now; p0.cancelReason = why.trim(); p0.updatedAt = now;
+            data.payments.push({ id: uid(), bookingId: b.id, type: p0.type || 'payment', amount: -num(p0.amount), date: today(), method: p0.method, ref: 'Reversal of ' + fmtShort(p0.date) + ' ' + p0.method + ': ' + why.trim(), reversalOf: p0.id, createdAt: now, updatedAt: now });
+            b.updatedAt = now; save().then(function () { toast('Payment cancelled and reversed'); render(); });
           };
         });
 
@@ -1295,6 +1348,15 @@
     if (b.status === 'Confirmed' && c.received <= 0) out.push({ key: 'token', label: 'Token ' + inr(token) + ' request', text: 'Namaste ' + firstName(b.guestName) + ', thank you for booking ' + biz + (b.source && b.source !== 'Direct Booking' ? ' via ' + b.source : '') + '. Here are your booking details:\n\n' + stayLines(b, c) + '\nTotal: ' + inr(c.total) + '\n\nTo confirm your room, please pay a token amount of ' + inr(token) + (s.upiId ? ' by UPI to ' + s.upiId : '') + '. The balance of ' + inr(Math.max(c.total - token, 0)) + ' is payable at check-in.\n\nPlease share the payment screenshot here once done. Thank you!\n\n' + biz });
     if (open && c.outstanding > 0 && c.received > 0) out.push({ key: 'remind', label: 'Payment reminder', text: 'Namaste ' + firstName(b.guestName) + ', a gentle reminder that ' + inr(c.outstanding) + ' is pending for your stay at ' + biz + ' (' + fmtDate(b.checkIn) + ' to ' + fmtDate(b.checkOut) + ').' + (s.upiId ? ' You can pay by UPI to ' + s.upiId + ' or in cash at check-in.' : ' You can pay by UPI or cash.') + ' Thank you.' });
     if (b.status === 'Checked Out') out.push({ key: 'review', label: 'Review request', text: reviewText(b) });
+    /* 2.2.0 B: day before arrival · A: morning of check-out */
+    var gp = pageFor(b), upi = A.upiOk(s.upiId);
+    if (b.status === 'Confirmed') out.push({ key: 'prearrival', label: 'Pre-arrival (day before)' + (b.preArrivalAt ? ' ✓' : ''), text: 'Namaste ' + firstName(b.guestName) + ', we look forward to welcoming you at ' + ((gp && gp.name) || biz) + ' on ' + fmtDate(b.checkIn) + '.\n\n' +
+      'Check-in from ' + (s.checkInTime || '1:00 pm') + ', check-out by ' + (s.checkOutTime || '11:00 am') + '.' + (gp && gp.map ? '\nLocation: ' + gp.map : '') +
+      (c.outstanding > 0 ? '\n\nBalance for your stay: ' + inr(c.outstanding) + (upi ? '. Pay by UPI before arrival if you like: ' + A.upiLink(s.upiId, biz, c.outstanding, b.no || '') : ' (pay at check-in by UPI or cash)') + '.' : '') +
+      '\n\nPlease carry a photo ID for every adult. Call or WhatsApp ' + ((gp && gp.phone) || s.phone || '') + ' for directions or anything else.\n\n' + biz });
+    if (b.status === 'Checked In') out.push({ key: 'checkoutbill', label: 'Bill & payment link (check-out day)' + (b.billMsgAt ? ' ✓' : ''), text: 'Namaste ' + firstName(b.guestName) + ', we hope you enjoyed your stay. Check-out is by ' + (s.checkOutTime || '11:00 am') + '.\n\n' +
+      'Your bill (booking ' + (b.no || '') + '):\nTotal: ' + inr(c.total) + '\nPaid: ' + inr(c.received) + '\nBalance: ' + inr(Math.max(0, c.outstanding)) +
+      (c.outstanding > 0 && upi ? '\n\nPay by UPI: ' + A.upiLink(s.upiId, biz, c.outstanding, b.no || '') + '\n(or ' + s.upiId + ')' : '') + '\n\nYour tax invoice comes on WhatsApp after check-out. Thank you!\n\n' + biz });
     return out;
   }
 
@@ -1604,7 +1666,9 @@
     var groups = {}; for (var d = 1; d <= D; d++) groups[d] = [];
     b.charges.forEach(function (cl) { var k = num(cl.day) > 0 && num(cl.day) <= D ? Math.round(num(cl.day)) : 0; (groups[k] = groups[k] || []).push(cl); });
     var bills = (b.bills || []).filter(function (x) { return (x.flags || []).length; });
-    var html = '<div class="card hero"><div class="bk-top"><b class="name">' + esc(gname(b)) + '</b><span class="st ' + statusClass(b.status) + '">' + esc(b.status) + '</span></div>' +
+    var fsLocked = invoiceLocked(b);
+    var html = (fsLocked ? '<div class="warn">Tax invoice <b>' + esc(b.invoiceNo) + '</b> is issued, so food & services are locked. To change them: booking page → Revise invoice.</div>' : '') +
+      '<div class="' + (fsLocked ? 'locked' : '') + '"><div class="card hero"><div class="bk-top"><b class="name">' + esc(gname(b)) + '</b><span class="st ' + statusClass(b.status) + '">' + esc(b.status) + '</span></div>' +
       '<div class="bk-mid">' + esc(roomsLabel(b)) + ' · ' + (A.isDate(b.checkIn) ? fmtShort(b.checkIn) + ' → ' + fmtShort(b.checkOut) + ' · ' + A.stayLabel(b) : 'Dates not set') + '</div>' +
       '<div class="big3"><div><small>Food</small><b id="fsF">' + inr(c.food) + '</b></div><div><small>Services</small><b id="fsO">' + inr(c.additional) + '</b></div><div><small>To check</small><b class="' + (fl.length || bills.length ? 'due' : '') + '" id="fsC">' + (fl.length + bills.length) + '</b></div></div></div>' +
       (!D ? '<div class="warn">Set check-in and check-out on the booking to get the days.</div>' : '') +
@@ -1616,7 +1680,7 @@
       Object.keys(groups).map(Number).sort(function (x, y) { return (x || 99) - (y || 99); }).filter(function (k) { return k > 0 || groups[k].length; }).map(function (k) { return dayCard(k, groups[k]); }).join('') +
       '<div class="card"><h3>Statement for the guest</h3>' +
       field('Discount on food & services ₹', '<input id="exd" type="number" inputmode="decimal" min="0" step="any" value="' + esc(b.extrasDiscount || '') + '">', '', 'Only if the guest insists. Comes off food and services before GST, and the tax invoice shows the same.') +
-      '<label class="chk"><input type="checkbox" id="stg"' + (b.stmtGst ? ' checked' : '') + (b.gstOn ? '' : ' disabled') + '> Show GST on the statement' + (b.gstOn ? '' : ' (GST is off for this booking)') + '</label>' +
+      '<label class="chk"><input type="checkbox" id="stg"' + (b.stmtGst ? ' checked' : '') + (b.gstOn ? '' : ' disabled') + '> Show GST on the statement' + (b.gstOn ? '' : ' (GST is off for this booking)') + '</label></div>' +
       '<div class="calcbox" id="fsTot"></div>' +
       '<div class="actions"><a class="btn" href="#/bill/' + bid + '/statement">View statement</a><button class="btn primary" data-doc="statement">Send statement (PDF)</button></div>' +
       '<p class="small">Send opens your share menu with the PDF attached (WhatsApp, email…). Needs internet and Sheet sync.</p></div>' + syncCard();
@@ -1633,7 +1697,7 @@
           $('#fsTot').innerHTML = row('Food & services', inr(r2(cc.food + cc.additional))) + (cc.extrasDiscount ? row('Less: discount', '−' + inr(cc.extrasDiscount)) : '') +
             (withG ? row('GST food', inr(cc.gstFood)) + (cc.gstOther ? row('GST services', inr(cc.gstOther)) : '') + row('Statement total', inr(r2(cc.foodTaxable + cc.otherTaxable + cc.gstFood + cc.gstOther)), 'strong') : row('Statement total' + (bk.gstOn ? ' (before GST)' : ''), inr(r2(cc.foodTaxable + cc.otherTaxable)), 'strong'));
         }
-        function later(redraw) { var bk = liveB(); A.applyCharges(bk); bk.updatedAt = nowISO(); totals(); clearTimeout(fsTimer); fsTimer = setTimeout(function () { save(); }, 700); if (redraw) { save().then(function () { render(); }); clearTimeout(fsTimer); } }
+        function later(redraw) { var bk = liveB(); if (invoiceLocked(bk)) { toast('Invoice ' + bk.invoiceNo + ' is issued — food & services are locked. Use Revise invoice on the booking page.', true); render(); return; } A.applyCharges(bk); bk.updatedAt = nowISO(); totals(); clearTimeout(fsTimer); fsTimer = setTimeout(function () { save(); }, 700); if (redraw) { save().then(function () { render(); }); clearTimeout(fsTimer); } }
         totals();
         $$('.fsl').forEach(function (row0) {
           var lid = row0.dataset.id;
@@ -2110,7 +2174,7 @@
       '</table><p class="small">Gross = after discounts and coupons, before GST. Revenue counts nights stayed in the period; money collected counts payments received in it.' + (sel.length ? ' Expenses and profit are shown only for All channels.' : '') + '</p></div>';
     var actions = '<div class="actions noprint"><button class="btn primary" id="anx">Download Excel</button><button class="btn" id="anpdf">Save as PDF</button></div>';
     return {
-      title: 'Analytics', tab: 'reports', back: '#/reports', html: filters + head + actions + tiles + charts + table + actions.replace('id="anx"', 'id="anx2"').replace('id="anpdf"', 'id="anpdf2"'), after: function () {
+      title: 'Analytics', tab: 'reports', back: '#/reports', html: filters + head + actions + tiles + charts + table + feedbackSummary() + actions.replace('id="anx"', 'id="anx2"').replace('id="anpdf"', 'id="anpdf2"'), after: function () {
         bindAn();
         function fileBase() { return 'athulyam-report-' + range.from + '-to-' + range.to + (sel.length ? '-' + sel.join('-').replace(/[^A-Za-z0-9]+/g, '') : ''); }
         function excel() {
@@ -2680,7 +2744,7 @@
   function newGuestPage(label) {
     var s = S();
     return { id: 'gp-' + uid().slice(0, 8), label: label, name: s.businessName || 'Athulyam Homes', welcome: 'We hope you have a lovely stay.', wifiName: '', wifiPass: '', wifiType: 'WPA',
-      checkIn: s.checkInTime || '', checkOut: s.checkOutTime || '', breakfast: '', phone: s.phone || '', rules: '', note: '', map: '', review: ((s.reviewLinks || {}).google) || '', menu: true, menuNote: '' };
+      checkIn: s.checkInTime || '', checkOut: s.checkOutTime || '', breakfast: '', phone: s.phone || '', rules: HOUSE_RULES.join('\n'), note: '', map: '', review: ((s.reviewLinks || {}).google) || '', menu: true, menuNote: MENU_NOTE, rooms: [] };
   }
   function packLink(obj) {
     var u8 = fflate.deflateSync(fflate.strToU8(JSON.stringify(obj)), { level: 9 }), bin = '';
@@ -2741,6 +2805,8 @@
       '<div class="two">' + inp('map', 'Google Maps link', 'Must start with https://', ' type="url" inputmode="url"') + inp('review', 'Review link', 'Your Google review link.', ' type="url" inputmode="url"') + '</div>' +
       '<label class="chk"><input type="checkbox" name="menu"' + (g.menu !== false ? ' checked' : '') + '> Separate QR for the food menu (prices from More → Settings → Menu; guests can order on WhatsApp)</label>' +
       inp('menuNote', 'Menu note', '', ' placeholder="e.g. Please order 45 minutes ahead"') +
+      '<div class="fld"><span>Rooms at this property <small style="display:inline">— used to send the right Wi-Fi and rules at check-in</small></span>' +
+      S().rooms.map(function (r) { return '<label class="chk"><input type="checkbox" name="gproom" value="' + esc(r.id) + '"' + ((g.rooms || []).indexOf(r.id) >= 0 ? ' checked' : '') + '> ' + esc(r.name) + '</label>'; }).join('') + '</div>' +
       '<button class="btn primary big" type="submit">' + icon('check') + 'Save and make QR codes</button>' + (list.length > 1 ? '<button type="button" class="btn danger" id="gpdel">Remove this card</button>' : '') + '</form></div>' +
       '<h2>QR codes <a class="more" href="#/guestqrprint/' + g.id + '">Print card ›</a></h2><div class="card qrlist">' +
       qrBlock('Welcome page', 'Wi-Fi, timings, contact, house rules', infoLink(g), infoLink(g)) +
@@ -2754,6 +2820,8 @@
           ['label', 'name', 'welcome', 'wifiName', 'wifiPass', 'checkIn', 'checkOut', 'breakfast', 'phone', 'rules', 'note', 'map', 'review', 'menuNote'].forEach(function (k) { g[k] = String(f.elements[k].value || '').trim(); });
           ['map', 'review'].forEach(function (k) { if (g[k] && !/^https:\/\//i.test(g[k])) { toast((k === 'map' ? 'Maps' : 'Review') + ' link must start with https:// — left out.', true); g[k] = ''; } });
           g.menu = f.elements.menu.checked; g.label = g.label || g.name || 'Property';
+          g.rooms = $$('input[name="gproom"]', f).filter(function (x) { return x.checked; }).map(function (x) { return x.value; });
+          list.forEach(function (o) { if (o !== g) o.rooms = (o.rooms || []).filter(function (id) { return g.rooms.indexOf(id) < 0; }); }); /* a room belongs to one property */
           save(); haptic(); toast(liveUrl() ? 'Saved. Guests see it after the next sync.' : 'Saved. Print the new QR codes.'); render();
         };
         $('#gpadd').onclick = function () { var n = newGuestPage('Property ' + (list.length + 1)); list.push(n); save(); go('#/guestqr/' + n.id); };
@@ -2784,6 +2852,151 @@
       '<div class="pcards">' + card('info') + (g.wifiName ? card('wifi') : '') + (g.menu !== false ? card('menu') : '') + '</div>';
     return { title: 'Print QR cards', tab: 'more', back: '#/guestqr/' + g.id, html: html };
   };
+
+  /* ---------- 2.2.0: welcome & house rules at check-in, invoice revision, guest feedback ---------- */
+  /* House rules approved by the owner on 09-12-2026 (put into each Guest QR card that had none; edit there). */
+  var HOUSE_RULES = [
+    'Every adult staying must show a valid photo ID (Aadhaar, passport, driving licence or voter ID).',
+    'Only registered guests may stay overnight. Day visitors are welcome in common areas till 9:00 pm.',
+    'Late check-out depends on the next booking; please ask the day before.',
+    'Please return room keys at reception or leave them in the room.',
+    'Quiet hours 11:00 pm to 7:00 am.',
+    'No smoking inside rooms; please use the outdoor area.',
+    'Alcohol is allowed in rooms in moderation; not in common areas.',
+    'Pets are not allowed.',
+    'Please switch off AC, geyser and lights when you go out.',
+    'Please don’t move furniture or take towels and linen out of the property.',
+    'Damage or loss of property items is charged at cost.',
+    'Keep valuables with you; the property is not responsible for items left unattended.',
+    'Outside food is allowed; please don’t cook in the rooms.',
+    'Food and services are added to your bill and settled at check-out.',
+    'Pay by UPI, cash or card. You get a tax invoice on WhatsApp after check-out.'];
+  var MENU_NOTE = 'Order breakfast by 9:30 pm the night before; lunch and dinner at least 2 hours ahead.';
+  /* the Guest QR card (property) for a booking: the card whose rooms include the booked room (the 4BHK counts as its rooms) */
+  function pageFor(b) {
+    var list = S().guestPages || []; if (!list.length) return null;
+    var ids = A.roomIds(b).concat(A.blockedIds(A.roomIds(b), S()));
+    return list.filter(function (g) { return (g.rooms || []).some(function (id) { return ids.indexOf(id) >= 0; }); })[0] || (list.length === 1 ? list[0] : null);
+  }
+  function welcomeText(b, g) {
+    var s = S();
+    return 'Namaste ' + firstName(b.guestName) + ', welcome to ' + (g.name || s.businessName) + '! We hope you have a lovely stay.\n\n' +
+      (g.wifiName ? 'Wi-Fi: ' + g.wifiName + (g.wifiPass ? '\nPassword: ' + g.wifiPass : '') + '\n\n' : '') +
+      'House rules, timings and contact: ' + infoLink(g) + (g.menu !== false ? '\n\nFood menu (order on WhatsApp): ' + menuLink(g) : '') +
+      '\n\nThe same is in the attached PDF. Call or WhatsApp ' + (g.phone || s.phone || '') + ' any time.';
+  }
+  function welcomePdf(b, g) {
+    if (!window.AHWelcomePdf) return Promise.reject(new Error('welcome-pdf.js is missing. Upload it to GitHub with this version.'));
+    var s = S(), cats = [], idx = {};
+    if (g.menu !== false) menuList().forEach(function (m) { if (m.hidden) return; var c = m.cat || 'Menu'; if (idx[c] === undefined) { idx[c] = cats.length; cats.push([c, []]); } cats[idx[c]][1].push([m.name, num(m.price) || 0]); });
+    var rules = String(g.rules || '').split('\n').map(function (x) { return x.replace(/^\s*[-•*\d.)]+\s*/, '').trim(); }).filter(Boolean);
+    var qr = null;
+    if (g.wifiName && typeof qrcode !== 'undefined') { try { qr = qrcode(0, 'M'); qr.addData(wifiText(g), 'Byte'); qr.make(); } catch (e) { qr = null; } }
+    return AHWelcomePdf.make({ name: g.name || s.businessName, title: 'Welcome & house rules', greeting: 'Namaste ' + firstName(b.guestName) + ', welcome!',
+      stay: roomsLabel(b) + ' · ' + fmtDate(b.checkIn) + ' → ' + fmtDate(b.checkOut) + (b.no ? ' · ' + b.no : ''),
+      wifiName: g.wifiName, wifiPass: g.wifiPass, wifiQr: qr,
+      sections: [{ h: 'Timings', lines: ['Check-in from ' + (g.checkIn || s.checkInTime || '1:00 pm') + ', check-out by ' + (g.checkOut || s.checkOutTime || '11:00 am') + '.'].concat(g.breakfast ? ['Breakfast: ' + g.breakfast] : []) },
+        { h: 'House rules', lines: rules }, g.note ? { h: 'Good to know', lines: [g.note], bullets: false } : null],
+      menu: cats, menuNote: g.menuNote,
+      contact: ['Call or WhatsApp: ' + (g.phone || s.phone || '')].concat(g.map ? ['Location: ' + g.map] : []).concat(['Emergency: 112']),
+      footer: g.name || s.businessName });
+  }
+  function welcomeCard(b) {
+    if (b.status !== 'Checked In') return '';
+    var g = pageFor(b);
+    if (!g) return '<div class="card alertcard"><h3>' + icon('info') + 'Welcome & house rules</h3><p class="small">First pick which rooms belong to which property, so the guest gets the right Wi-Fi and rules: <a href="#/guestqr">More → Guest QR page</a> → Rooms at this property.</p></div>';
+    var miss = []; if (!g.wifiName) miss.push('Wi-Fi'); if (!String(g.rules || '').trim()) miss.push('house rules');
+    var r = freshReady(b, 'welcome');
+    return '<div class="card' + (b.welcomeSentAt ? '' : ' alertcard') + '"><h3>' + icon('info') + 'Welcome & house rules</h3>' +
+      (miss.length ? '<div class="warn">' + esc(g.label) + ' has no ' + miss.join(' or ') + ' yet — <a href="#/guestqr/' + g.id + '">fill it in</a>. You can still send.</div>' : '') +
+      '<p class="small">Sends the ' + esc(g.label) + ' Wi-Fi, house rules and food menu: a PDF plus a link that always shows the latest menu.' + (b.welcomeSentAt ? ' Sent ' + fmtDate(b.welcomeSentAt.slice(0, 10)) + '.' : '') + '</p>' +
+      (b.phone ? '<div class="actions"><button class="btn' + (b.welcomeSentAt ? '' : ' primary') + (r ? ' ready' : '') + '" id="welsend">' + (r ? 'Welcome ready — tap to send' : b.welcomeSentAt ? 'Send again' : 'Send welcome & house rules') + '</button></div>' : '<p class="small">Add the guest’s mobile number first.</p>') + '</div>';
+  }
+  /* iPhone allows the share menu only straight from a tap: the PDF is made first (≈1 s), then shared; if the phone
+     refuses because it took too long, the button turns green and the next tap shares at once. */
+  function sendWelcome(b, btn) {
+    var key = b.id + '|welcome', r = freshReady(b, 'welcome'), g = pageFor(b);
+    if (!g) return toast('Pick the rooms for each property first (More → Guest QR page).', true);
+    if (r) return shareReady(b, 'welcome', btn);
+    if (busyDocs[key]) return;
+    busyDocs[key] = 1; var label = btn.textContent; btn.disabled = true; btn.textContent = 'Making the PDF…';
+    var text = welcomeText(b, g);
+    welcomePdf(b, g).then(function (blob) {
+      var name = A.cleanName((b.no || '') + ' Welcome and house rules') + '.pdf', file = null;
+      try { file = new File([blob], name, { type: 'application/pdf' }); } catch (e) { file = null; }
+      if (file && navigator.canShare && navigator.canShare({ files: [file] })) {
+        return navigator.share({ files: [file], text: text, title: name }).then(function () { markSent(b, 'welcome'); toast('Shared'); })
+          .catch(function (e) {
+            if (e && e.name === 'NotAllowedError') { readyDocs[key] = { file: file, text: text, label: label, stamp: docStamp(b) }; return; }
+            if (e && e.name !== 'AbortError') throw e;
+          });
+      }
+      /* laptop / no share menu: download the PDF and open WhatsApp with the message */
+      var a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; document.body.appendChild(a); a.click(); a.remove();
+      window.open(waLink(b.phone, text), '_blank'); markSent(b, 'welcome');
+      toast('PDF downloaded. WhatsApp opened with the message: attach the PDF from Downloads.');
+    }).catch(function (e) { toast('Could not make the welcome PDF: ' + (e.message || e), true); })
+      .then(function () { delete busyDocs[key]; if (location.hash === '#/guest/' + b.id) render(); });
+  }
+  /* right after Check in: make the PDF in the background so the first tap opens WhatsApp at once */
+  function prepareWelcome(b) {
+    var g = pageFor(b), key = b.id + '|welcome'; if (!g || !b.phone || !window.AHWelcomePdf || busyDocs[key]) return;
+    busyDocs[key] = 1;
+    welcomePdf(b, g).then(function (blob) {
+      var name = A.cleanName((b.no || '') + ' Welcome and house rules') + '.pdf', file = null;
+      try { file = new File([blob], name, { type: 'application/pdf' }); } catch (e) { return; }
+      if (navigator.canShare && navigator.canShare({ files: [file] })) readyDocs[key] = { file: file, text: welcomeText(b, g), label: 'Send welcome & house rules', stamp: docStamp(b) };
+    }).catch(function () { /* the button makes it on tap instead */ }).then(function () { delete busyDocs[key]; if (location.hash === '#/guest/' + b.id) render(); });
+  }
+  function bindWelcome(b) { var w = $('#welsend'); if (w) w.onclick = function () { sendWelcome(booking(b.id) || b, w); }; }
+
+  function revisionHtml(b) {
+    if (!b.invoiceNo) return '';
+    var revs = b.invoiceRevisions || [];
+    return (b.invoiceOpen ? '<div class="warn">' + icon('receipt') + '<b>Revising invoice ' + esc(b.invoiceNo) + '</b> — reason: ' + esc(b.invoiceOpen.reason) + '. Edit the booking or food & services now, then tap Finish revision. The invoice cannot be sent until then.</div>' +
+        '<div class="actions"><button class="btn primary" id="revdone">Finish revision</button></div>'
+      : '<div class="actions"><button class="btn" id="revopen">Revise invoice</button></div>') +
+      (revs.length ? '<p class="small"><b>Revision history</b><br>' + revs.map(function (v) { return fmtDate(String(v.closedAt || v.at).slice(0, 10)) + ': ' + inr(v.before) + ' → ' + inr(v.after) + ' — ' + esc(v.reason); }).join('<br>') + '</p>' : '');
+  }
+  function bindRevision(b) {
+    var o = $('#revopen'), d = $('#revdone');
+    if (o) o.onclick = function () {
+      var why = prompt('Why does invoice ' + b.invoiceNo + ' need to change? (required — kept with the invoice for your CA)');
+      if (why == null) return; if (!String(why).trim()) return toast('Please give a reason. Nothing was changed.', true);
+      var lb = booking(b.id); lb.invoiceOpen = { at: nowISO(), reason: why.trim(), before: calc(lb).total }; lb.updatedAt = nowISO();
+      save().then(function () { toast('Bill unlocked for revision'); render(); });
+    };
+    if (d) d.onclick = function () {
+      var lb = booking(b.id), op = lb.invoiceOpen; if (!op) return;
+      var after = calc(lb).total;
+      lb.invoiceRevisions = (lb.invoiceRevisions || []).concat([{ at: op.at, closedAt: nowISO(), reason: op.reason, invoiceNo: lb.invoiceNo, before: op.before, after: after }]);
+      delete lb.invoiceOpen; delete readyDocs[lb.id + '|invoice']; lb.invoiceRevisedAt = nowISO(); lb.updatedAt = nowISO();
+      save().then(function () { toast(after === op.before ? 'Revision closed — total unchanged.' : 'Revision saved (' + inr(op.before) + ' → ' + inr(after) + '). Send the invoice again so the guest has the corrected one.'); render(); });
+    };
+  }
+
+  /* E: guest feedback score (1–5) after check-out, with a short note */
+  function feedbackHtml(b) {
+    var f = b.feedback || {};
+    return '<div class="fld"><span>Guest feedback score</span><div class="chips" id="fbscore">' + [1, 2, 3, 4, 5].map(function (n) { return '<button type="button" class="chip' + (num(f.score) === n ? ' on' : '') + '" data-score="' + n + '">' + n + ' ★</button>'; }).join('') + '</div></div>' +
+      field('What they said (optional)', '<input id="fbnote" value="' + esc(f.note || '') + '" placeholder="e.g. loved the breakfast, geyser slow">');
+  }
+  function bindFeedback(b) {
+    function put(score) { var lb = booking(b.id); lb.feedback = { score: score != null ? score : num((lb.feedback || {}).score) || '', note: ($('#fbnote') || {}).value || '', at: nowISO() }; lb.updatedAt = nowISO(); save(); }
+    $$('#fbscore [data-score]').forEach(function (c) { c.onclick = function () { $$('#fbscore .chip').forEach(function (x) { x.classList.toggle('on', x === c); }); put(+c.dataset.score); toast('Feedback saved'); }; });
+    var n = $('#fbnote'); if (n) n.onchange = function () { put(null); };
+  }
+  function feedbackSummary() {
+    var rated = data.bookings.filter(function (b) { return b.feedback && num(b.feedback.score) > 0; });
+    if (!rated.length) return '';
+    var by = {};
+    rated.forEach(function (b) { A.roomIds(b).forEach(function (id) { (by[id] = by[id] || []).push(num(b.feedback.score)); }); });
+    var avg = function (a) { return (A.sum(a, function (v) { return v; }) / a.length).toFixed(1); };
+    var low = rated.filter(function (b) { return num(b.feedback.score) <= 2; }).sort(function (a, b2) { return String(a.feedback.at) < String(b2.feedback.at) ? 1 : -1; }).slice(0, 5);
+    return '<div class="card"><h3>Guest feedback</h3>' + row('Average score (' + rated.length + ' stays)', avg(rated.map(function (b) { return num(b.feedback.score); })) + ' ★', 'strong') +
+      Object.keys(by).map(function (id) { return row(roomName(id), avg(by[id]) + ' ★ · ' + by[id].length); }).join('') +
+      (low.length ? '<p class="small"><b>Low scores</b><br>' + low.map(function (b) { return '<a href="#/guest/' + b.id + '">' + esc(gname(b)) + '</a> ' + b.feedback.score + '★' + (b.feedback.note ? ' — ' + esc(b.feedback.note) : ''); }).join('<br>') + '</p>' : '') + '</div>';
+  }
 
   /* ---------- v2.1.4: one platform booking (iCal block) ---------- */
   function otaShort(p) { return { airbnb: 'Air', booking: 'BKG', mmt: 'MMT' }[p] || String(A.otaName(p)).slice(0, 3); }
@@ -3261,14 +3474,19 @@
   var readyDocs = {};
   function markSent(b, kind) {
     var lb = booking(b.id) || b, t = nowISO();
-    lb[kind === 'invoice' ? 'invoiceSentAt' : kind === 'statement' ? 'statementSentAt' : 'confirmationSentAt'] = t;
+    lb[kind === 'welcome' ? 'welcomeSentAt' : kind === 'invoice' ? 'invoiceSentAt' : kind === 'statement' ? 'statementSentAt' : 'confirmationSentAt'] = t;
     if (kind === 'invoice') lb.reviewWaAt = lb.reviewWaAt || t; /* the invoice message carries the review request */
     lb.updatedAt = t; save();
   }
-  function readyLabel(kind) { return kind === 'invoice' ? 'Invoice ready — tap to send' : kind === 'statement' ? 'Statement ready — tap to send' : 'Confirmation ready — tap to send'; }
+  function readyLabel(kind) { return kind === 'welcome' ? 'Welcome ready — tap to send' : kind === 'invoice' ? 'Invoice ready — tap to send' : kind === 'statement' ? 'Statement ready — tap to send' : 'Confirmation ready — tap to send'; }
   var busyDocs = {};
+  function freshReady(b, kind) {
+    var key = b.id + '|' + kind, r = readyDocs[key];
+    if (r && r.stamp !== docStamp(b)) { delete readyDocs[key]; return null; } /* booking or payments changed since the PDF was made */
+    return r || null;
+  }
   function showReady(b, kind, btn) {
-    var r = readyDocs[b.id + '|' + kind];
+    var r = freshReady(b, kind);
     if (busyDocs[b.id + '|' + kind]) { btn.disabled = true; btn.textContent = 'Preparing PDF…'; return; }
     if (!r) return;
     btn._ready = true; btn.classList.add('ready'); btn.textContent = readyLabel(kind);
@@ -3298,7 +3516,10 @@
   }
   function sendDoc(b0, kind, btn, prepareOnly) {
     var b = booking(b0.id) || b0;
-    if (readyDocs[b.id + '|' + kind]) return shareReady(b, kind, btn);
+    if (kind === 'welcome') return sendWelcome(b, btn);
+    if (freshReady(b, kind)) return shareReady(b, kind, btn);
+    if (btn.classList.contains('ready')) { btn.classList.remove('ready'); toast('The booking changed after the PDF was made — making a fresh one…'); }
+    if (kind === 'invoice' && b.invoiceOpen) return toast('Finish the invoice revision first (button under Confirmation & invoice).', true);
     var s = S();
     if (!s.syncUrl || !s.syncToken) return toast('Set up Cloud sync first (More → Settings).', true);
     if (!navigator.onLine) return toast('You are offline. Try again with internet.', true);
@@ -3322,11 +3543,11 @@
       var file = null; try { file = new File([blob], name, { type: 'application/pdf' }); } catch (e) { file = null; }
       if (file && navigator.canShare && navigator.canShare({ files: [file] })) {
         var key = b.id + '|' + kind;
-        if (prepareOnly) { readyDocs[key] = { file: file, text: text, label: label }; if (location.hash === '#/guest/' + b.id) render(); toast((kind === 'invoice' ? 'Invoice ' + (j.invoiceNo || b.invoiceNo || '') : 'PDF') + ' ready. Tap the green button to send it on WhatsApp.'); return; }
+        if (prepareOnly) { readyDocs[key] = { file: file, text: text, label: label, stamp: docStamp(b) }; if (location.hash === '#/guest/' + b.id) render(); toast((kind === 'invoice' ? 'Invoice ' + (j.invoiceNo || b.invoiceNo || '') : 'PDF') + ' ready. Tap the green button to send it on WhatsApp.'); return; }
         return navigator.share({ files: [file], text: text, title: name }).then(function () {
           markSent(b, kind); toast('Shared');
         }).catch(function (e) {
-          if (e && e.name === 'NotAllowedError') { readyDocs[key] = { file: file, text: text, label: label }; return; }
+          if (e && e.name === 'NotAllowedError') { readyDocs[key] = { file: file, text: text, label: label, stamp: docStamp(b) }; return; }
           if (e && e.name !== 'AbortError') throw e;
         });
       }
@@ -3414,7 +3635,17 @@
   function netBadge() { $('#net').hidden = navigator.onLine; syncDot(); }
   window.addEventListener('online', netBadge); window.addEventListener('offline', netBadge);
   if ('serviceWorker' in navigator && location.protocol !== 'file:') {
-    navigator.serviceWorker.register('sw.js').catch(function () {});
+    /* 2.2.0: the app runs from the saved copy; a new version installs in the background, then this banner offers the switch */
+    var hadCtl = !!navigator.serviceWorker.controller;
+    navigator.serviceWorker.register('sw.js').then(function (r) { try { r.update(); } catch (e) { /* offline */ } }).catch(function () {});
+    navigator.serviceWorker.addEventListener('controllerchange', function () {
+      if (!hadCtl) { hadCtl = true; return; } /* first install: nothing to switch */
+      if (document.getElementById('updbar')) return;
+      var bar = document.createElement('div'); bar.id = 'updbar'; bar.className = 'updbar noprint';
+      bar.innerHTML = 'New version ready <button class="btn sm primary" type="button">Tap to update</button>';
+      bar.querySelector('button').onclick = function () { location.reload(); };
+      document.body.appendChild(bar);
+    });
   }
 
   /* Version 2.0.1: if the phone still shows the page of an older version (cached), load the new page once.

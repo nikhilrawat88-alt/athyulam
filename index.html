@@ -100,6 +100,10 @@ select.inline{background-color:var(--card);margin-bottom:2px}
 .count{color:var(--muted);font-size:13px;margin:4px 2px 8px}
 .pay{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:8px 0;border-bottom:1px dashed var(--line)}
 .pay:last-child{border-bottom:0}.pay small{color:var(--muted)}
+.locked input,.locked select,.locked textarea,.locked button,.locked label.filebtn{pointer-events:none;opacity:.55}.locked .formnav button{pointer-events:auto;opacity:1}
+.btn.ready{background:var(--ok);border-color:var(--ok);color:#fff}
+.updbar{position:fixed;left:12px;right:12px;bottom:calc(76px + env(safe-area-inset-bottom));z-index:60;background:var(--ink,#2b2b2b);color:#fff;border-radius:12px;padding:10px 12px;display:flex;justify-content:space-between;align-items:center;gap:10px;box-shadow:0 6px 24px rgba(0,0,0,.25)}
+.payx>div:first-child>b{text-decoration:line-through;color:var(--muted)}
 .card.pay{padding:12px 14px;border-bottom:1px solid var(--line)}
 .x{background:none;border:0;color:var(--muted);font-size:18px;min-width:40px;min-height:40px}
 .tag{font-size:11px;background:var(--red-soft);color:var(--red);padding:1px 6px;border-radius:6px}
@@ -596,6 +600,7 @@ body{padding-bottom:calc(var(--tabh) + env(safe-area-inset-bottom))}
 <script src="lib/qr.js"></script>
 <script src="lib/fflate.js"></script>
 <script src="xlsx.js"></script>
+<script src="welcome-pdf.js"></script>
 <script src="app.js"></script>
 <script src="leave-logic.js"></script>
 <script src="staff-leave.js"></script>
