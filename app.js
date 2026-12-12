@@ -2,7 +2,7 @@
 (function () {
   'use strict';
   var A = AH, inr = A.inr, num = A.num, r2 = A.r2;
-  var APP_VERSION = '2.2.1';
+  var APP_VERSION = '2.2.2';
 
   /* ---------- tiny helpers ---------- */
   function $(s, el) { return (el || document).querySelector(s); }
@@ -307,8 +307,9 @@
      hint and stays empty; left empty, the saved number is kept (see keepSecret). */
   function secretInput(name, val, extra) {
     var has = !!String(val || '').trim();
-    return '<div class="secret"><input name="' + name + '" value="" data-secret="' + (has ? '1' : '') + '" placeholder="' + (has ? 'Saved: ' + esc(maskVal(val)) + ' · type to replace' : '') + '" autocomplete="off"' + (extra || '') + '>' +
-      (has ? '<button type="button" class="btn sm" data-reveal="' + name + '">' + icon('eye') + 'Show</button>' : '') + '</div>';
+    return '<div class="secret"><input name="' + name + '" value="" data-secret="' + (has ? '1' : '') + '" placeholder="' + (has ? 'Type to replace' : '') + '" autocomplete="off"' + (extra || '') + '>' +
+      (has ? '<button type="button" class="btn sm" data-reveal="' + name + '">' + icon('eye') + 'Show</button>' : '') +
+      '<div class="sv"' + (has ? '' : ' hidden') + '>Saved: <b>' + esc(maskVal(val)) + '</b></div></div>';
   }
   function keepSecret(f, name, oldVal) {
     var el = f.elements[name]; if (!el) return oldVal;
@@ -321,8 +322,10 @@
         askReveal().then(function (ok) {
           if (!ok) return;
           var el = btn.parentNode.querySelector('input'), v = getVal(btn.dataset.reveal);
-          el.placeholder = 'Saved: ' + v + ' · type to replace'; btn.disabled = true; btn.innerHTML = icon('eye') + 'Shown';
-          setTimeout(function () { if (document.body.contains(el)) { el.placeholder = 'Saved: ' + maskVal(v) + ' · type to replace'; btn.disabled = false; btn.innerHTML = icon('eye') + 'Show'; } }, Math.max(0, revealUntil - Date.now()));
+          var sv = btn.parentNode.querySelector('.sv');
+          if (sv) { sv.hidden = false; sv.classList.add('on'); sv.innerHTML = 'Saved: <b>' + esc(v) + '</b>'; }
+          btn.disabled = true; btn.innerHTML = icon('eye') + 'Shown';
+          setTimeout(function () { if (document.body.contains(el)) { if (sv) { sv.classList.remove('on'); sv.innerHTML = 'Saved: <b>' + esc(maskVal(v)) + '</b>'; } btn.disabled = false; btn.innerHTML = icon('eye') + 'Show'; } }, Math.max(0, revealUntil - Date.now()));
         });
       };
     });
@@ -449,6 +452,7 @@
     $$('#tabs a').forEach(function (a) { a.classList.toggle('on', side ? a === side : (v.tab || name) === a.dataset.tab); });
     brandHeader();
     if (v.after) v.after();
+    fitFields(m);
     if (scroll) window.scrollTo(0, 0);
   }
 
@@ -764,7 +768,7 @@
   function couponFields(b, e) {
     var sel = couponSel(b);
     return '<div class="two">' + field('Coupon', '<select name="couponSel">' + options([{ id: '', name: 'No coupon' }, { id: '5', name: '5% off' }, { id: '10', name: '10% off' }, { id: '15', name: '15% off' }, { id: 'pct', name: 'Custom %' }, { id: 'amt', name: 'Custom ₹ amount' }], sel) + '</select>', '', 'Taken off before GST. Applies after any discount.') +
-      field('Coupon code', '<input name="couponCode" value="' + esc(b.couponCode) + '" placeholder="Made automatically" autocapitalize="characters">') + '</div>' +
+      field('Coupon code', '<input name="couponCode" value="' + esc(b.couponCode) + '" placeholder="Auto" autocapitalize="characters">') + '</div>' +
       '<div id="couponCustom" class="' + (sel === 'pct' || sel === 'amt' ? '' : 'hide') + '">' + field(sel === 'amt' ? 'Coupon amount ₹' : 'Coupon %', '<input name="couponValue" type="number" inputmode="decimal" min="0" step="any" value="' + esc(sel === 'pct' || sel === 'amt' ? b.couponValue : '') + '">', e && e.couponValue) + '</div>';
   }
   function readCoupon(f, b) {
@@ -825,7 +829,7 @@
           gender: pick(function (x, g) { return x.gender || g.gender; }), address: pick(function (x, g) { return x.address || g.address; }), idType: pick(function (x, g) { return x.idType || g.idType; }) };
         Object.keys(vals).forEach(function (k) { if (f1.elements[k] && vals[k] && !String(f1.elements[k].value || '').trim() || (f1.elements[k] && vals[k] && f1.elements[k].tagName === 'SELECT')) f1.elements[k].value = vals[k]; });
         if (src.idValue && !String(f1.elements.idValue.value).trim()) {
-          formState.b.idValue = src.idValue; var el = f1.elements.idValue; el.dataset.secret = '1'; el.placeholder = 'Saved: ' + maskVal(src.idValue) + ' · type to replace';
+          formState.b.idValue = src.idValue; var el = f1.elements.idValue; el.dataset.secret = '1'; el.placeholder = 'Type to replace'; var sv0 = el.parentNode.querySelector('.sv'); if (sv0) { sv0.hidden = false; sv0.innerHTML = 'Saved: <b>' + esc(maskVal(src.idValue)) + '</b>'; }
         }
         fb.disabled = true; fb.innerHTML = icon('check') + 'Details filled'; toast('Guest details filled from earlier stays');
       };
@@ -907,7 +911,7 @@
           html += A.MEALS.map(function (m) {
             var c = lineFor(d, m), rate = mealRate(m);
             return '<div class="meal"><label class="chk"><input type="checkbox" data-meal="' + m + '" data-d="' + d + '"' + (c ? ' checked' : '') + '> ' + m + '</label>' +
-              '<input type="number" inputmode="numeric" min="0" data-mq="' + m + '" data-d="' + d + '" value="' + (c ? esc(c.qty) : '') + '" placeholder="persons" aria-label="' + m + ' persons, day ' + d + '"' + (c ? '' : ' disabled') + '>' +
+              '<input type="number" inputmode="numeric" min="0" data-mq="' + m + '" data-d="' + d + '" value="' + (c ? esc(c.qty) : '') + '" placeholder="pax" aria-label="' + m + ' persons, day ' + d + '"' + (c ? '' : ' disabled') + '>' +
               '<input type="number" inputmode="decimal" min="0" step="any" data-ma="' + m + '" data-d="' + d + '" value="' + (c ? esc(c.amount) : '') + '" placeholder="₹" aria-label="' + m + ' amount, day ' + d + '"' + (c ? '' : ' disabled') + '>' +
               '<small>' + (rate ? '@ ' + inr(rate) + '/person' : 'Set the rate in Settings') + '</small></div>';
           }).join('');
@@ -1168,7 +1172,7 @@
   var listFilter = { q: '', status: 'All', source: 'All' };
   routes.bookings = function () {
     var s = S();
-    var html = '<div class="searchbar"><input id="q" type="search" placeholder="Search name, phone, room, platform, date…" value="' + esc(listFilter.q) + '"></div>' +
+    var html = '<div class="searchbar"><input id="q" type="search" placeholder="Search name, phone, room, date…" value="' + esc(listFilter.q) + '"></div>' +
       '<div class="chips" id="stchips">' + ['All'].concat(A.STATUSES).map(function (x) { return '<button class="chip' + (listFilter.status === x ? ' on' : '') + '" data-v="' + esc(x) + '">' + esc(x) + '</button>'; }).join('') + '</div>' +
       '<select id="srcf" class="inline">' + options(['All'].concat(s.sources), listFilter.source, function (x) { return x === 'All' ? 'All platforms' : x; }) + '</select>' +
       '<a class="cta small" href="#/new">' + icon('plus') + 'Add New Booking</a><div id="list"></div>';
@@ -1388,6 +1392,48 @@
     var src = earlierIdSource(b); if (!src || !src.docs.length) return '';
     return '<button type="button" class="btn sm primary" id="reuseId" style="margin-top:8px">' + icon('user') + 'Use ID photo' + (src.docs.length > 1 ? 's' : '') + ' from ' + esc(src.b.no || 'earlier stay') + ' (' + fmtShort(src.b.checkIn) + ')</button>';
   }
+  /* 2.2.2: on narrow screens, a field in a .two/.three row whose text (value, hint text or chosen option) does not fit
+     gets the full row; in a .two row both fields then stack. Re-checked when the screen changes or is rotated. */
+  var fitSpan = null, fitTimer = 0;
+  function textW(el, t) {
+    if (!fitSpan) { fitSpan = document.createElement('span'); fitSpan.setAttribute('aria-hidden', 'true'); fitSpan.style.cssText = 'position:absolute;left:-9999px;top:0;white-space:pre;visibility:hidden'; document.body.appendChild(fitSpan); }
+    var cs = getComputedStyle(el); fitSpan.style.font = cs.font; fitSpan.style.letterSpacing = cs.letterSpacing; fitSpan.textContent = t;
+    return fitSpan.getBoundingClientRect().width;
+  }
+  function needsRoom(cell) {
+    var els = cell.querySelectorAll('input,select');
+    for (var i = 0; i < els.length; i++) {
+      var el = els[i]; if (/^(checkbox|radio|file|hidden|range|color|date|month|time)$/.test(el.type)) continue;
+      if (el.closest('.secret') && el.dataset.secret) return true;
+      var t = el.tagName === 'SELECT' ? ((el.options[el.selectedIndex] || {}).text || '') : (el.value || el.placeholder || '');
+      if (!t) continue;
+      var cs = getComputedStyle(el), r = el.getBoundingClientRect(); if (!r.width) continue;
+      var avail = r.width - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight) - parseFloat(cs.borderLeftWidth) - parseFloat(cs.borderRightWidth);
+      if (textW(el, t) > avail + 1) return true;
+    }
+    return false;
+  }
+  function fitFields(root) {
+    root = root || $('#main'); if (!root) return;
+    $$('.two,.three', root).forEach(function (row) {
+      var cells = [].slice.call(row.children);
+      cells.forEach(function (c) { c.classList.remove('fitwide'); });
+      if (row.offsetParent === null) return; // hidden, checked again when shown
+      var wide = cells.filter(needsRoom);
+      if (!wide.length) return;
+      (row.classList.contains('two') ? cells : wide).forEach(function (c) { c.classList.add('fitwide'); });
+    });
+  }
+  function fitSoon() { clearTimeout(fitTimer); fitTimer = setTimeout(function () { fitFields(); }, 60); }
+  window.addEventListener('resize', fitSoon);
+  function fitWatch() {
+    var m = $('#main'); if (!m || !window.MutationObserver) return;
+    new MutationObserver(function (list) { if (list.some(function (x) { return x.type === 'childList'; })) fitSoon(); }).observe(m, { childList: true, subtree: true });
+  }
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', fitWatch); else fitWatch();
+  document.addEventListener('toggle', function () { fitSoon(); }, true);
+  document.addEventListener('change', function (e) { if (e.target && e.target.tagName === 'SELECT') fitSoon(); }, true);
+
   function findGuest(b, gid) { return A.guestsOf(b).filter(function (g) { return g.id === gid; })[0]; }
 
   var gForm = null;
@@ -1412,7 +1458,7 @@
       '<div class="three">' + field('Adult / child', '<select name="type">' + options(['Adult', 'Child'], g.type) + '</select>') + field('Gender', '<select name="gender">' + options(['', 'Male', 'Female', 'Other'], g.gender || '', function (x) { return x || 'Choose'; }) + '</select>') + inp('dob', 'Date of birth', 'date') + '</div>' +
       '<div class="two">' + field('Nationality', '<select name="nationality">' + options(['Indian', 'Foreign'], g.nationality) + '</select>') + inp('phone', 'Mobile', 'tel') + '</div>' +
       '<div class="fld"><span>Other contact numbers</span><div id="xph"></div><button type="button" class="btn sm" id="addph">' + icon('plus') + 'Add number</button></div>' +
-      '<div id="indBox" class="' + (F ? 'hide' : '') + '"><div class="two">' + field('ID type', '<select name="idType">' + options(s.idTypes, g.idType) + '</select>') + field('ID number', secretInput('idNumber', g.idNumber, ' autocapitalize="characters"'), '', 'Shown as the last 4 only.') + '</div>' +
+      '<div id="indBox" class="' + (F ? 'hide' : '') + '"><div class="two">' + field('ID type', '<select name="idType">' + options(s.idTypes, g.idType) + '</select>') + field('ID number', secretInput('idNumber', g.idNumber, ' autocapitalize="characters"'), '', 'Only the last 4 are shown until you tap Show.') + '</div>' +
       inp('address', 'Address / city, state') + '</div>' +
       '<div id="forBox" class="' + (F ? '' : 'hide') + '"><h3 style="margin-top:6px">Passport & visa (for Form C)</h3>' +
       '<div class="two">' + inp('surname', 'Surname') + inp('givenName', 'Given name(s)') + '</div>' +
@@ -2804,7 +2850,7 @@
       field('Good to know', '<textarea name="note" rows="3" placeholder="e.g. Hot water: switch on the geyser 15 minutes before. Nearby: Jolly Grant airport 10 min.">' + esc(g.note || '') + '</textarea>') +
       '<div class="two">' + inp('map', 'Google Maps link', 'Must start with https://', ' type="url" inputmode="url"') + inp('review', 'Review link', 'Your Google review link.', ' type="url" inputmode="url"') + '</div>' +
       '<label class="chk"><input type="checkbox" name="menu"' + (g.menu !== false ? ' checked' : '') + '> Separate QR for the food menu (prices from More → Settings → Menu; guests can order on WhatsApp)</label>' +
-      inp('menuNote', 'Menu note', '', ' placeholder="e.g. Please order 45 minutes ahead"') +
+      field('Menu note', '<textarea name="menuNote" rows="3" placeholder="e.g. Please order 45 minutes ahead">' + esc(g.menuNote || '') + '</textarea>') +
       '<div class="fld"><span>Rooms at this property <small style="display:inline">— used to send the right Wi-Fi and rules at check-in</small></span>' +
       S().rooms.map(function (r) { return '<label class="chk"><input type="checkbox" name="gproom" value="' + esc(r.id) + '"' + ((g.rooms || []).indexOf(r.id) >= 0 ? ' checked' : '') + '> ' + esc(r.name) + '</label>'; }).join('') + '</div>' +
       '<button class="btn primary big" type="submit">' + icon('check') + 'Save and make QR codes</button>' + (list.length > 1 ? '<button type="button" class="btn danger" id="gpdel">Remove this card</button>' : '') + '</form></div>' +
@@ -3038,7 +3084,7 @@
         return '<div class="card"><h3>' + esc(r.name) + '</h3>' + A.OTA.map(function (o) {
           return '<details class="fld"><summary>' + esc(o.name) + ((r.ical || {})[o.id] ? ' · linked' : '') + '</summary>' +
             (key && s.syncUrl ? '<label class="fld"><span>1. Paste into ' + esc(o.name) + '</span><div class="two"><input readonly value="' + esc(feed(r, o.id)) + '" data-feed><button type="button" class="btn sm" data-cp>Copy</button></div></label>' : '') +
-            field('2. ' + o.name + '’s calendar link for this room', '<input data-ic="' + esc(r.id) + '" data-p="' + o.id + '" value="' + esc((r.ical || {})[o.id] || '') + '" placeholder="https://… (from ' + esc(o.name) + ': Export calendar)" inputmode="url" autocomplete="off">') + stat(r, o.id) + '</details>';
+            field('2. ' + o.name + '’s calendar link for this room', '<input data-ic="' + esc(r.id) + '" data-p="' + o.id + '" value="' + esc((r.ical || {})[o.id] || '') + '" placeholder="Paste the https:// link" inputmode="url" autocomplete="off">') + stat(r, o.id) + '</details>';
         }).join('') + '</div>';
       }).join('') + '<button class="btn primary big" type="submit">Save links</button></form>' +
       '<p class="small">The 4BHK link also shows nights booked in any of its rooms, and each room’s link shows nights the 4BHK is booked. Keep these links private: anyone with one can see which dates are taken.</p>';
@@ -3244,7 +3290,7 @@
       '<p class="small">Defaults follow the rates in force since 22 Sep 2025 (rooms ≤ ₹7,500/night 5%; food at non-“specified premises” 5%). Confirm the food and other-charges rates with your CA. Changes apply to new bookings; existing bookings keep their rates.</p></div>' +
       '<div class="card"><h3>Rooms & base tariff</h3><div id="rooms">' + s.rooms.map(function (r, i) {
         var others = s.rooms.filter(function (x) { return x.id !== r.id && x.active !== false; }), inc = r.includes || [];
-        return '<div class="roomedit"><input data-r="' + i + '" data-k="name" value="' + esc(r.name) + '" aria-label="Room name"><input data-r="' + i + '" data-k="tariff" type="number" inputmode="decimal" value="' + esc(r.tariff) + '" aria-label="Tariff per night"><label class="chk sm"><input type="checkbox" data-r="' + i + '" data-k="active"' + (r.active !== false ? ' checked' : '') + '> Active</label></div>' +
+        return '<div class="roomedit roomrow"><input data-r="' + i + '" data-k="name" value="' + esc(r.name) + '" aria-label="Room name"><input data-r="' + i + '" data-k="tariff" type="number" inputmode="decimal" value="' + esc(r.tariff) + '" aria-label="Tariff per night"><label class="chk sm"><input type="checkbox" data-r="' + i + '" data-k="active"' + (r.active !== false ? ' checked' : '') + '> Active</label></div>' +
           (others.length ? '<details class="fld incl"><summary>' + (inc.length ? 'Includes: ' + esc(inc.map(roomName).join(', ')) : 'Is this unit made of other rooms?') + '</summary><p class="small">Tick the rooms that are part of ' + esc(r.name) + '. Booking it then also blocks them (and booking one of them blocks ' + esc(r.name) + ') in the calendar and the double-booking check.</p>' +
             others.map(function (o) { return '<label class="chk sm"><input type="checkbox" data-inc="' + i + '" value="' + esc(o.id) + '"' + (inc.indexOf(o.id) >= 0 ? ' checked' : '') + '> ' + esc(o.name) + '</label>'; }).join('') + '</details>' : '');
       }).join('') + '</div><button type="button" class="btn sm" id="addroom">' + icon('plus') + 'Add room</button><p class="small">Tariff is per night. New bookings fill room charges as tariff × nights (season rates where set); you can change the amount on each booking. Untick Active to hide a room without losing its history.</p></div>' +

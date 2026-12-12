@@ -70,7 +70,7 @@
       '<div class="two">' + field('Work', '<input name="role" value="' + esc(st.role || '') + '" placeholder="e.g. Housekeeping, Cook">') +
       field('Mobile', '<input name="phone" type="tel" inputmode="tel" value="' + esc(st.phone || '') + '">') + '</div>' +
       '<div class="two">' + field('Paid leave days', '<input name="paidLeave" type="number" inputmode="decimal" min="0" step="0.5" value="' + esc(st.paidLeave === '' ? '' : st.paidLeave) + '">', '', '30 a year = 2.5 earned each month') +
-      field('How it works', '<select name="leavePeriod">' + options([{ id: 'accrual', name: 'Per year, earned monthly, carried forward' }, { id: 'year', name: 'Per year, all available (April–March)' }, { id: 'month', name: 'Per month, no carry forward' }], st.leavePeriod) + '</select>') + '</div>' +
+      field('How it works', '<select name="leavePeriod">' + options([{ id: 'accrual', name: 'Earned monthly, carry forward' }, { id: 'year', name: 'Full year at once (Apr–Mar)' }, { id: 'month', name: 'Monthly, no carry forward' }], st.leavePeriod) + '</select>') + '</div>' +
       '<div class="two">' + field('Monthly salary ₹', '<input name="salary" type="number" inputmode="decimal" min="0" step="any" value="' + esc(st.salary || '') + '">', '', 'Used for the salary page and the cut for unpaid days') +
       field('Joined on', '<input name="joinDate" type="date" value="' + esc(st.joinDate || '') + '">', '', 'Needed for probation and part-month salary') + '</div>' +
       '<div class="two">' + field('Probation (months)', '<input name="probationMonths" type="number" inputmode="numeric" min="0" max="12" step="1" value="' + esc(st.probationMonths == null ? 0 : st.probationMonths) + '">', '', 'No paid leave in this time. 0 = none') +
