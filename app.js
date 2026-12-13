@@ -2,7 +2,7 @@
 (function () {
   'use strict';
   var A = AH, inr = A.inr, num = A.num, r2 = A.r2;
-  var APP_VERSION = '2.2.2';
+  var APP_VERSION = '2.2.3';
 
   /* ---------- tiny helpers ---------- */
   function $(s, el) { return (el || document).querySelector(s); }
@@ -269,6 +269,38 @@
   function calc(b) { return A.calc(b, data.payments); }
   /* 2.2.0: once a tax invoice exists the bill is locked. Changing it needs "Revise invoice" with a reason (kept in invoiceRevisions). */
   function invoiceLocked(b) { return !!(b && b.invoiceNo && !b.invoiceOpen); }
+  /* 2.2.3: the owner can open the 4BHK by hand over a booked room (reason kept in b.forceOpen). Such a pair is no longer a hard clash. */
+  function forcedPair(a, o) { var has = function (x, y) { return (x.forceOpen || []).some(function (f) { return (f.over || []).indexOf(y.id) >= 0; }); }; return has(a, o) || has(o, a); }
+  function wholeHouseOver(b, o) {
+    var own = A.roomIds(b).filter(Boolean), rooms = S().rooms || [];
+    var unit = own.some(function (id) { return rooms.some(function (r) { return r.id === id && (r.includes || []).length; }); });
+    return unit && !A.roomIds(o).some(function (id) { return own.indexOf(id) >= 0; });
+  }
+  function ovHtml(b, ov, tick, why) {
+    var canForce = ov.every(function (o) { return wholeHouseOver(b, o); });
+    var allForced = ov.every(function (o) { return forcedPair(b, o); });
+    var rows = ov.map(function (o) {
+      var c = calc(o), paid = c.received > 0, live = o.status === 'Confirmed' || o.status === 'Enquiry', movable = live && !invoiceLocked(o);
+      var acts = (movable ? '<button type="button" class="btn sm" data-ovmove="' + o.id + '">Change its dates</button>' : '') +
+        (live && !paid ? '<button type="button" class="btn sm" data-ovcancel="' + o.id + '">Cancel it (unpaid)</button>' : '');
+      return '<div class="ovrow" style="margin:8px 0"><b>' + esc(o.no || '') + ' ' + esc(gname(o)) + '</b> · ' + esc(roomsLabel(o)) + ' · ' + fmtShort(o.checkIn) + '–' + fmtShort(o.checkOut) +
+        ' · ' + esc(o.status) + ' · ' + (paid ? 'paid ' + inr(c.received) : 'nothing paid') + (forcedPair(b, o) ? ' · <i>4BHK opened by hand</i>' : '') +
+        (live && paid ? '<br><small>Has a payment: to cancel it, open that booking and record the refund.</small>' : '') + (acts ? '<div class="actions">' + acts + '</div>' : '') +
+        (movable ? '<div class="hide" id="ovm-' + o.id + '"><div class="two">' + field('New check-in', '<input type="date" id="ovci-' + o.id + '" value="' + esc(o.checkIn) + '">') +
+          field('New check-out', '<input type="date" id="ovco-' + o.id + '" value="' + esc(o.checkOut) + '">') + '</div><div class="actions"><button type="button" class="btn sm primary" data-ovmovego="' + o.id + '">Move this booking</button></div></div>' : '') +
+        '</div>';
+    }).join('');
+    var force = canForce && !allForced ? '<label class="chk"><input type="checkbox" id="override"' + (tick ? ' checked' : '') + '> <b>Open the 4BHK anyway</b></label>' +
+      field('Reason (required)', '<input id="forceWhy" value="' + esc(why) + '" placeholder="e.g. room guest shifted to Jolly Grant">', '', 'The room booking stays active, so those nights will have both stays. Sort out the room guest yourself.') : '';
+    return '<div class="warn">' + (allForced ? '<b>4BHK opened by hand</b> over:' : '<b>Room not available.</b> ' + esc(roomsLabel(b)) + ' clashes with:') + rows + force +
+      (canForce || allForced ? '' : '<small>Change the dates or room, or cancel / move the other booking.</small>') + '</div>';
+  }
+  function changeLogHtml(b) {
+    var f = (b.forceOpen || []).map(function (x) { return fmtDate(String(x.at).slice(0, 10)) + ': 4BHK opened by hand over ' + esc((x.nos || []).join(', ')) + ' — ' + esc(x.reason); });
+    var l = (b.changeLog || []).map(function (x) { return fmtDate(String(x.at).slice(0, 10)) + ': ' + (x.what === 'dates' ? 'dates changed ' + esc(x.from) + ' → ' + esc(x.to) : 'cancelled (unpaid)') + (x.reason ? ' — ' + esc(x.reason) : ''); });
+    var all = f.concat(l);
+    return all.length ? '<p class="small"><b>Change history</b><br>' + all.join('<br>') + '</p>' : '';
+  }
   function moneyKey(b) { var c = calc(b); return [c.total, c.taxable, c.gst, c.room, c.food, c.additional, c.discount, b.checkIn, b.checkOut, A.roomIds(b).join(','), b.status].join('|'); }
   /* what a ready PDF was made from: if any of it changes, the PDF is thrown away and made again */
   function docStamp(b) {
@@ -1056,19 +1088,55 @@
       var ov = A.overlaps(data.bookings, b, S());
       /* Only redraw the warning when its text changes: redrawing while the guest taps the box (a blur on another field
          fires "change") destroyed the checkbox under the finger, so the tick never landed. */
-      var ovMsg = ov.length && b.status !== 'Cancelled' ? esc(roomsLabel(b)) + ' is already taken by ' + ov.map(function (o) { return esc(gname(o)) + ' (' + esc(roomsLabel(o)) + ', ' + fmtShort(o.checkIn) + '–' + fmtShort(o.checkOut) + ', ' + esc(o.status) + ')'; }).join('; ') : '';
+      var ovMsg = ov.length && b.status !== 'Cancelled' ? 'o:' + A.roomIds(b).join() + b.checkIn + b.checkOut + ov.map(function (o) { return o.id + o.status + o.checkIn + o.checkOut + o.updatedAt + forcedPair(b, o); }).join('|') : '';
       var xo = A.isActive(b) ? A.extOverlaps(data.ext, b, S(), data.bookings).filter(function (x) { return !A.isOwnEcho(x, b); }) : [];
       if (!ov.length && xo.length) ovMsg = 'x:' + xo.map(function (x) { return A.otaName(x.p) + ' has ' + roomName(x.u) + ' blocked ' + fmtShort(x.s) + '–' + fmtShort(x.e); }).join('; ');
       var ovBox = $('#overlap');
       if (ovBox.dataset.msg !== ovMsg && /^x:/.test(ovMsg)) { ovBox.dataset.msg = ovMsg; ovBox.innerHTML = '<div class="warn"><b>Dates blocked on another platform.</b> ' + esc(ovMsg.slice(2)) + '. If this is that same booking, save it with the matching source. Otherwise these nights may already be sold.</div>'; }
       else if (ovBox.dataset.msg !== ovMsg) {
-        var wasTicked = (($('#override') || {}).checked);
+        var wasTicked = (($('#override') || {}).checked), wasWhy = (($('#forceWhy') || {}).value) || '';
         ovBox.dataset.msg = ovMsg;
-        ovBox.innerHTML = ovMsg ? '<div class="warn"><b>Room not available.</b> ' + ovMsg + '. Change the dates or room, or edit/cancel the other booking first.</div>' : '';
+        ovBox.innerHTML = ovMsg ? ovHtml(b, ov, wasTicked, wasWhy) : '';
       }
     }
-    f.addEventListener('input', function (ev) { if (ev.target.id !== 'override' && !ev.target.closest('#daysBox') && !ev.target.closest('#chargesBox')) refresh(ev.target.name); });
-    f.addEventListener('change', function (ev) { if (ev.target.id !== 'override' && !ev.target.closest('#daysBox') && !ev.target.closest('#chargesBox')) refresh(ev.target.name); });
+    f.addEventListener('input', function (ev) { if (!ev.target.closest('#overlap') && !ev.target.closest('#daysBox') && !ev.target.closest('#chargesBox')) refresh(ev.target.name); });
+    f.addEventListener('change', function (ev) { if (!ev.target.closest('#overlap') && !ev.target.closest('#daysBox') && !ev.target.closest('#chargesBox')) refresh(ev.target.name); });
+    $('#overlap').addEventListener('click', function (ev) {
+      var t = ev.target.closest('button'); if (!t) return;
+      var now = nowISO(), o, ovBox = $('#overlap');
+      if (t.dataset.ovmove) { var mb = $('#ovm-' + t.dataset.ovmove); if (mb) mb.classList.toggle('hide'); return; }
+      if (t.dataset.ovcancel) {
+        o = booking(t.dataset.ovcancel); if (!o) return;
+        if (calc(o).received > 0) return toast('This booking has a payment. Open it to cancel and refund.', true);
+        var why = prompt('Cancel ' + (o.no || '') + ' ' + gname(o) + ' (' + roomsLabel(o) + ', ' + fmtShort(o.checkIn) + '–' + fmtShort(o.checkOut) + ')?\nNothing was paid. It stays in the list as Cancelled.\n\nReason (required):');
+        if (why == null) return; if (!String(why).trim()) return toast('Please give a reason. Nothing was changed.', true);
+        o.status = 'Cancelled'; o.cancelledOn = today(); o.cancelFee = 0; o.cancelCommission = 0; o.cancelReason = why.trim();
+        o.changeLog = (o.changeLog || []).concat([{ at: now, what: 'cancelled', reason: why.trim() }]); o.updatedAt = now;
+        ovBox.dataset.msg = '#'; refresh();
+        save().then(function () { toast((o.no || 'Booking') + ' cancelled — those nights are free' + (o.source !== 'Direct Booking' ? '. Also cancel it on ' + o.source : '')); });
+        return;
+      }
+      if (t.dataset.ovmovego) {
+        o = booking(t.dataset.ovmovego); if (!o) return;
+        if (invoiceLocked(o)) return toast('Invoice ' + o.invoiceNo + ' is issued for that stay. Open it → Revise invoice first.', true);
+        var ci = ($('#ovci-' + o.id) || {}).value, co = ($('#ovco-' + o.id) || {}).value;
+        if (!A.isDate(ci) || !A.isDate(co) || co <= ci) return toast('Choose a check-out after the check-in.', true);
+        var moved = JSON.parse(JSON.stringify(o)); moved.checkIn = ci; moved.checkOut = co;
+        var cur = readForm(), pool = data.bookings.filter(function (x) { return x.id !== cur.id; }).concat(A.isActive(cur) ? [JSON.parse(JSON.stringify(cur))] : []);
+        var clash = A.overlaps(pool, moved, S()).filter(function (x) { return !forcedPair(moved, x); });
+        if (clash.length) return toast('Not moved: ' + roomsLabel(o) + ' is taken on those dates by ' + clash.map(function (x) { return gname(x) + ' (' + fmtShort(x.checkIn) + '–' + fmtShort(x.checkOut) + ')'; }).join(', '), true);
+        var oldN = A.nights(o.checkIn, o.checkOut), newN = A.nights(ci, co), note = '';
+        o.changeLog = (o.changeLog || []).concat([{ at: now, what: 'dates', from: fmtShort(o.checkIn) + '–' + fmtShort(o.checkOut), to: fmtShort(ci) + '–' + fmtShort(co) }]);
+        o.checkIn = ci; o.checkOut = co;
+        if (newN !== oldN) {
+          (o.rooms || []).forEach(function (r) { if (r.auto === true && r.roomId) r.charge = r2(A.rateCardTotal(S(), r.roomId, ci, co)); });
+          if ((o.rooms || []).length) o.room = A.roomTotal(o);
+          if (!(o.rooms || []).length || (o.rooms || []).some(function (r) { return r.auto !== true; })) note = ' Nights changed: check its room charge.';
+        }
+        o.updatedAt = now; ovBox.dataset.msg = '#'; refresh();
+        save().then(function () { toast((o.no || 'Booking') + ' moved to ' + fmtShort(ci) + '–' + fmtShort(co) + '.' + note + (o.source !== 'Direct Booking' ? ' Also change it on ' + o.source + '.' : '')); });
+      }
+    });
     $('#ratecard').onclick = function () {
       var b = readForm(), missing = [];
       b.rooms.forEach(function (r) { if (!r.roomId) return; var v = autoCharge(r, b); r.auto = true; if (!v) missing.push(roomName(r.roomId)); });
@@ -1080,7 +1148,12 @@
       ev.preventDefault();
       var b = readForm(), errs = A.validateBooking(b, S());
       var ov = A.overlaps(data.bookings, b, S());
-      if (ov.length && A.isActive(b)) errs.override = 'Room already booked for these dates (the 4BHK counts as all its rooms). Change the dates or room first.';
+      var ovHard = ov.filter(function (o) { return !forcedPair(b, o); }), forceNow = null;
+      if (ovHard.length && A.isActive(b)) {
+        var canF = ovHard.every(function (o) { return wholeHouseOver(b, o); }), tk = $('#override'), fwhy = String((($('#forceWhy') || {}).value) || '').trim();
+        if (canF && tk && tk.checked && fwhy) forceNow = { at: nowISO(), reason: fwhy, over: ovHard.map(function (o) { return o.id; }), nos: ovHard.map(function (o) { return o.no || gname(o); }) };
+        else errs.override = canF && tk && tk.checked ? 'Give a reason for opening the 4BHK.' : canF ? 'A room of the 4BHK is booked on these dates. Cancel or move that booking, or tick "Open the 4BHK anyway" and give a reason.' : 'Room already booked for these dates (the 4BHK counts as all its rooms). Change the dates or room, or cancel / move the other booking.';
+      }
       formState.errors = errs;
       var keys = Object.keys(errs);
       $$('.err', f).forEach(function (x) { x.remove(); });
@@ -1094,6 +1167,8 @@
         var first = f.elements[keys[0]]; if (keys[0] !== 'override' && first && first.focus) first.focus(); else (keys[0] === 'override' ? $('#overlap') : $('#errsum')).scrollIntoView({ block: 'center' });
         return;
       }
+      if (forceNow && !confirm('Open the 4BHK over ' + forceNow.nos.join(', ') + '?\n\nThat booking stays active, so those nights will have two stays. Press OK only if you will sort out the room guest.')) return;
+      if (forceNow) b.forceOpen = (b.forceOpen || []).concat([forceNow]);
       var xo2 = A.isActive(b) ? A.extOverlaps(data.ext, b, S(), data.bookings).filter(function (x) { return !A.isOwnEcho(x, b); }) : [];
       if (xo2.length && !confirm('These nights are blocked on ' + xo2.map(function (x) { return A.otaName(x.p) + ' (' + roomName(x.u) + ', ' + fmtShort(x.s) + '–' + fmtShort(x.e) + ')'; }).join(', ') + '.\n\nPress OK only if this is that same booking or you have checked the platform. Press Cancel to change the dates or room.')) return;
       if (S().gstOn && !b.gstOn && A.isActive(b) && A.nights(b.checkIn, b.checkOut) > 0 && A.roomTotal(b) / A.nights(b.checkIn, b.checkOut) > 1000 &&
@@ -1243,7 +1318,7 @@
       '<button class="btn primary" data-doc="confirmation">Send confirmation (PDF)</button>' +
       (b.status === 'Checked Out' && !b.imported ? '<button class="btn primary" data-doc="invoice">Send invoice + review request (PDF)</button>' : '') +
       '<a class="btn" href="#/bill/' + b.id + '/confirmation">View confirmation</a>' + (b.status === 'Checked Out' ? '<a class="btn" href="#/bill/' + b.id + '/invoice">View invoice</a>' : '') + '</div>' +
-      revisionHtml(b) +
+      revisionHtml(b) + changeLogHtml(b) +
       '<p class="small">' + (b.imported ? 'Imported from your old sheet' + ((b.oldInvoices || []).length ? ' · old invoice ' + esc(b.oldInvoices.join(', ')) : '') + '. No new invoice is made for old stays.' :
         (b.status === 'Checked Out' ? 'Tax invoice ' + esc(b.invoiceNo || '(numbered at the next sync)') + ' is saved in the booking’s Drive folder.' : 'The tax invoice is made automatically when you mark the guest Checked Out, then one tap sends it with the review request.')) +
       ' Send opens your share menu with the PDF attached: choose WhatsApp, then the guest. Needs internet and Sheet sync.</p></div>' +
