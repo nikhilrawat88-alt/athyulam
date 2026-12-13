@@ -2,7 +2,7 @@
 (function () {
   'use strict';
   var A = AH, inr = A.inr, num = A.num, r2 = A.r2;
-  var APP_VERSION = '2.2.3';
+  var APP_VERSION = '2.2.4';
 
   /* ---------- tiny helpers ---------- */
   function $(s, el) { return (el || document).querySelector(s); }
@@ -297,7 +297,8 @@
     var rows = ov.map(function (o) {
       var c = calc(o), paid = c.received > 0, live = o.status === 'Confirmed' || o.status === 'Enquiry', movable = live && !invoiceLocked(o);
       var acts = (movable ? '<button type="button" class="btn sm" data-ovmove="' + o.id + '">Change its dates</button>' : '') +
-        (live && !paid ? '<button type="button" class="btn sm" data-ovcancel="' + o.id + '">Cancel it (unpaid)</button>' : '');
+        (live && !paid ? '<button type="button" class="btn sm" data-ovcancel="' + o.id + '">Cancel it (unpaid)</button>' : '') +
+        (live && wholeHouseOver(b, o) && unitOf(o) && o.holdWhole !== false && !forcedPair(b, o) ? '<button type="button" class="btn sm" data-ovkeep="' + o.id + '">Keep 4BHK open</button>' : '');
       return '<div class="ovrow" style="margin:8px 0"><b>' + esc(o.no || '') + ' ' + esc(gname(o)) + '</b> · ' + esc(roomsLabel(o)) + ' · ' + fmtShort(o.checkIn) + '–' + fmtShort(o.checkOut) +
         ' · ' + esc(o.status) + ' · ' + (paid ? 'paid ' + inr(c.received) : 'nothing paid') + (forcedPair(b, o) ? ' · <i>4BHK opened by hand</i>' : keepOpenOver(b, o) ? ' · <i>kept the 4BHK open</i>' : '') +
         (live && paid ? '<br><small>Has a payment: to cancel it, open that booking and record the refund.</small>' : '') + (acts ? '<div class="actions">' + acts + '</div>' : '') +
@@ -1157,6 +1158,7 @@
     $('#overlap').addEventListener('click', function (ev) {
       var t = ev.target.closest('button'); if (!t) return;
       var now = nowISO(), o, ovBox = $('#overlap');
+      if (t.dataset.ovkeep) { o = booking(t.dataset.ovkeep); if (o && setWhole(o, false)) { ovBox.dataset.msg = '#'; refresh(); save().then(function () { toast('4BHK open for ' + (o.no || gname(o)) + '’s nights'); }); } return; }
       if (t.dataset.ovmove) { var mb = $('#ovm-' + t.dataset.ovmove); if (mb) mb.classList.toggle('hide'); return; }
       if (t.dataset.ovcancel) {
         o = booking(t.dataset.ovcancel); if (!o) return;
@@ -1357,6 +1359,7 @@
       (missingBits(b).length ? '<div class="flag fl-pending">Still to add: ' + esc(missingBits(b).join(', ')) + '</div>' : '') + '</div>' +
       '<div class="actions">' + actions + '<a class="btn" href="#/pay/' + b.id + '">Record payment</a><a class="btn" href="#/pay/' + b.id + '/refund">Record refund</a><a class="btn" href="#/edit/' + b.id + '">Edit</a></div>' +
       historyCard(hist, false) + welcomeCard(b) + guestsCard(b) + fsCard(b, c) +
+      wholeHtml(b) +
       '<div class="card"><h3>Bill breakdown</h3>' +
       (A.isCancelled(b) ? row('Cancellation fee kept', inr(c.cancelFee)) : billRows(b, c)) +
       row('Total bill', inr(c.total), 'strong') + row('Received (payments − refunds)', inr(c.received)) + row(c.outstanding < 0 ? 'Refund due to guest' : 'Outstanding balance', inr(Math.abs(c.outstanding)), 'strong') +
@@ -1378,7 +1381,7 @@
       '<button class="btn primary" data-doc="confirmation">Send confirmation (PDF)</button>' +
       (b.status === 'Checked Out' && !b.imported ? '<button class="btn primary" data-doc="invoice">Send invoice + review request (PDF)</button>' : '') +
       '<a class="btn" href="#/bill/' + b.id + '/confirmation">View confirmation</a>' + (b.status === 'Checked Out' ? '<a class="btn" href="#/bill/' + b.id + '/invoice">View invoice</a>' : '') + '</div>' +
-      revisionHtml(b) + wholeHtml(b) + changeLogHtml(b) +
+      revisionHtml(b) + changeLogHtml(b) +
       '<p class="small">' + (b.imported ? 'Imported from your old sheet' + ((b.oldInvoices || []).length ? ' · old invoice ' + esc(b.oldInvoices.join(', ')) : '') + '. No new invoice is made for old stays.' :
         (b.status === 'Checked Out' ? 'Tax invoice ' + esc(b.invoiceNo || '(numbered at the next sync)') + ' is saved in the booking’s Drive folder.' : 'The tax invoice is made automatically when you mark the guest Checked Out, then one tap sends it with the review request.')) +
       ' Send opens your share menu with the PDF attached: choose WhatsApp, then the guest. Needs internet and Sheet sync.</p></div>' +
@@ -2476,7 +2479,7 @@
         while (d + run <= dim) { var nx = cellInfo(r, calMonth + '-' + pad(d + run)); if (nx.key !== ci.key) break; clash = clash || !!nx.clash; run++; }
         if (ci.b) {
           var b = ci.b, via = A.roomIds(b).indexOf(r.id) < 0, cont = b.checkIn < ds, more = b.checkOut > A.addDays(calMonth + '-' + pad(dim), 1);
-          cells += '<td class="bk" colspan="' + run + '"><a class="cbar ' + (clash ? 'clash' : statusClass(b.status)) + (cont ? ' cont' : '') + (more ? ' more' : '') + (via ? ' via' : '') + '" href="#/guest/' + b.id + '" title="' + esc(gname(b) + ' · ' + roomsLabel(b) + ' · ' + fmtShort(b.checkIn) + ' → ' + fmtShort(b.checkOut)) + '">' +
+          cells += '<td class="bk" colspan="' + run + '"><a class="cbar ' + (clash ? 'clash' : statusClass(b.status)) + (cont ? ' cont' : '') + (more ? ' more' : '') + (via ? ' via' : '') + '" href="' + (via && (r.includes || []).length ? '#/wholeopen/' + b.id : '#/guest/' + b.id) + '" title="' + esc(gname(b) + ' · ' + roomsLabel(b) + ' · ' + fmtShort(b.checkIn) + ' → ' + fmtShort(b.checkOut)) + '">' +
             (clash ? icon('alert') : '') + '<span>' + esc((via ? '↳ ' : '') + (run > 1 ? gname(b) : gname(b).split(' ')[0])) + '</span></a></td>';
         } else {
           cells += '<td class="bk" colspan="' + run + '"><a class="cbar ext" href="#/otablock/' + encodeURIComponent([ci.x.p, ci.x.u, ci.x.s, ci.x.e].join('|')) + '" title="Booked on ' + esc(A.otaName(ci.x.p)) + ' · ' + esc(roomName(ci.x.u)) + ' · ' + fmtShort(ci.x.s) + ' → ' + fmtShort(ci.x.e) + '"><span>' + esc(run > 2 ? A.otaName(ci.x.p) : otaShort(ci.x.p)) + '</span></a></td>';
@@ -3183,6 +3186,21 @@
 
   /* ---------- v2.1.4: one platform booking (iCal block) ---------- */
   function otaShort(p) { return { airbnb: 'Air', booking: 'BKG', mmt: 'MMT' }[p] || String(A.otaName(p)).slice(0, 3); }
+  /* 2.2.4: tap the dashed bar on the 4BHK row → one tap to keep the 4BHK open for that room booking */
+  routes.wholeopen = function (id) {
+    var b = booking(id), u = b && unitOf(b);
+    if (!b || !u) return { title: 'Not found', back: '#/calendar', html: empty('This booking no longer closes the 4BHK.', '<a class="btn" href="#/calendar">Back to calendar</a>') };
+    var c = calc(b), open = b.holdWhole === false;
+    var html = '<div class="card"><h3>' + esc(u.name) + ' · ' + fmtShort(b.checkIn) + '–' + fmtShort(b.checkOut) + '</h3>' +
+      '<p>' + (open ? '<b>Open for sale.</b> ' : '<b>Closed</b> because of ') + esc(b.no || '') + ' ' + esc(gname(b)) + ' · ' + esc(roomsLabel(b)) + ' · ' + esc(b.status) + ' · ' + (c.received > 0 ? 'paid ' + inr(c.received) : 'nothing paid') + '</p>' +
+      (peakNights(b.checkIn, b.checkOut).length && c.received <= 0 && !open ? '<p class="small">Peak day and nothing paid: keeping the ' + esc(u.name) + ' open is suggested.</p>' : '') +
+      '<div class="actions"><button class="btn primary" id="woGo">' + (open ? 'Close the ' + esc(u.name) + ' again' : 'Keep the ' + esc(u.name) + ' open') + '</button>' +
+      '<a class="btn" href="#/guest/' + b.id + '">Open ' + esc(gname(b).split(' ')[0]) + '’s booking</a></div>' +
+      '<p class="small">' + (open ? '' : 'The room booking stays as it is. If the ' + esc(u.name) + ' sells, cancel or move it. ') + 'Platforms follow at their next calendar read (needs Sheet script 2.2.3).</p></div>';
+    return { title: u.name, back: '#/calendar', tab: 'calendar', html: html, after: function () {
+      $('#woGo').onclick = function () { var lb = booking(id); if (setWhole(lb, lb.holdWhole === false)) save().then(function () { toast(lb.holdWhole ? u.name + ' closed for these nights' : u.name + ' is open for these nights'); location.replace('#/calendar'); }); };
+    } };
+  };
   routes.otablock = function (arg) {
     var p = String(arg || '').split('|'), x = { p: p[0], u: p[1], s: p[2], e: p[3] };
     var blk = (((data.ext || {}).blocks) || []).filter(function (y) { return y.p === x.p && y.u === x.u && y.s === x.s && y.e === x.e; })[0];
