@@ -276,15 +276,30 @@
     var unit = own.some(function (id) { return rooms.some(function (r) { return r.id === id && (r.includes || []).length; }); });
     return unit && !A.roomIds(o).some(function (id) { return own.indexOf(id) >= 0; });
   }
+  /* 2.2.3: a booking of one or two rooms of the 4BHK asks whether to close the 4BHK (b.holdWhole true = close, false = keep open).
+     Old bookings without the field close it, as before. Peak days = nights inside a season ticked "Peak". */
+  function unitOf(b) {
+    var ids = A.roomIds(b).filter(Boolean), rooms = S().rooms || [];
+    if (!ids.length || ids.some(function (id) { return rooms.some(function (r) { return r.id === id && (r.includes || []).length; }); })) return null;
+    return rooms.filter(function (r) { var inc = r.includes || []; return inc.length && ids.some(function (id) { return inc.indexOf(id) >= 0; }) && !inc.every(function (id) { return ids.indexOf(id) >= 0; }); })[0] || null;
+  }
+  function isPeakSeason(se) { return se.peak === undefined ? /peak/i.test(se.name || '') : !!se.peak; }
+  function peakNights(ci, co) {
+    var out = [], d = ci, g = 0; if (!A.isDate(ci) || !A.isDate(co)) return out;
+    while (d < co && g++ < 400) { if ((S().seasons || []).some(function (se) { return isPeakSeason(se) && A.isDate(se.from) && A.isDate(se.to) && se.from <= d && d <= se.to; })) out.push(d); d = A.addDays(d, 1); }
+    return out;
+  }
+  function keepOpenOver(a, o) { return o.holdWhole === false && !!unitOf(o) && wholeHouseOver(a, o); }
   function ovHtml(b, ov, tick, why) {
-    var canForce = ov.every(function (o) { return wholeHouseOver(b, o); });
-    var allForced = ov.every(function (o) { return forcedPair(b, o); });
+    var hard = ov.filter(function (o) { return !forcedPair(b, o) && !keepOpenOver(b, o); });
+    var canForce = hard.length > 0 && hard.every(function (o) { return wholeHouseOver(b, o); });
+    var allForced = !hard.length;
     var rows = ov.map(function (o) {
       var c = calc(o), paid = c.received > 0, live = o.status === 'Confirmed' || o.status === 'Enquiry', movable = live && !invoiceLocked(o);
       var acts = (movable ? '<button type="button" class="btn sm" data-ovmove="' + o.id + '">Change its dates</button>' : '') +
         (live && !paid ? '<button type="button" class="btn sm" data-ovcancel="' + o.id + '">Cancel it (unpaid)</button>' : '');
       return '<div class="ovrow" style="margin:8px 0"><b>' + esc(o.no || '') + ' ' + esc(gname(o)) + '</b> · ' + esc(roomsLabel(o)) + ' · ' + fmtShort(o.checkIn) + '–' + fmtShort(o.checkOut) +
-        ' · ' + esc(o.status) + ' · ' + (paid ? 'paid ' + inr(c.received) : 'nothing paid') + (forcedPair(b, o) ? ' · <i>4BHK opened by hand</i>' : '') +
+        ' · ' + esc(o.status) + ' · ' + (paid ? 'paid ' + inr(c.received) : 'nothing paid') + (forcedPair(b, o) ? ' · <i>4BHK opened by hand</i>' : keepOpenOver(b, o) ? ' · <i>kept the 4BHK open</i>' : '') +
         (live && paid ? '<br><small>Has a payment: to cancel it, open that booking and record the refund.</small>' : '') + (acts ? '<div class="actions">' + acts + '</div>' : '') +
         (movable ? '<div class="hide" id="ovm-' + o.id + '"><div class="two">' + field('New check-in', '<input type="date" id="ovci-' + o.id + '" value="' + esc(o.checkIn) + '">') +
           field('New check-out', '<input type="date" id="ovco-' + o.id + '" value="' + esc(o.checkOut) + '">') + '</div><div class="actions"><button type="button" class="btn sm primary" data-ovmovego="' + o.id + '">Move this booking</button></div></div>' : '') +
@@ -292,12 +307,38 @@
     }).join('');
     var force = canForce && !allForced ? '<label class="chk"><input type="checkbox" id="override"' + (tick ? ' checked' : '') + '> <b>Open the 4BHK anyway</b></label>' +
       field('Reason (required)', '<input id="forceWhy" value="' + esc(why) + '" placeholder="e.g. room guest shifted to Jolly Grant">', '', 'The room booking stays active, so those nights will have both stays. Sort out the room guest yourself.') : '';
-    return '<div class="warn">' + (allForced ? '<b>4BHK opened by hand</b> over:' : '<b>Room not available.</b> ' + esc(roomsLabel(b)) + ' clashes with:') + rows + force +
+    return '<div class="warn">' + (allForced ? '<b>Also booked on these nights</b> (the 4BHK was left open). Cancel or move it, or you will have two stays:' : '<b>Room not available.</b> ' + esc(roomsLabel(b)) + ' clashes with:') + rows + force +
       (canForce || allForced ? '' : '<small>Change the dates or room, or cancel / move the other booking.</small>') + '</div>';
+  }
+  /* 2.2.3: platform blocks the owner has cleared by hand (Settings extCleared [{k,p,u,s,e,at,reason}]) are left out of every check and the calendar. */
+  function blkKey(y) { return [y.p, y.u, y.s, y.e].join('|'); }
+  function clearedOf(y) { var k = blkKey(y); return (S().extCleared || []).filter(function (c) { return c.k === k; })[0]; }
+  function liveExt() {
+    var e = data.ext || {}, cl = S().extCleared || [];
+    if (!cl.length) return e;
+    var ks = cl.map(function (c) { return c.k; }), o = {};
+    Object.keys(e).forEach(function (k) { o[k] = e[k]; });
+    o.blocks = (e.blocks || []).filter(function (y) { return ks.indexOf(blkKey(y)) < 0; });
+    return o;
+  }
+  function pruneCleared() { var cut = A.addDays(today(), -2), cl = S().extCleared || []; var keep = cl.filter(function (c) { return c.e > cut; }); if (keep.length !== cl.length) S().extCleared = keep; }
+  function wholeHtml(b) {
+    var u = unitOf(b); if (!u || !A.isActive(b) || b.status === 'Checked Out') return '';
+    var open = b.holdWhole === false;
+    return '<div class="card"><h3>' + esc(u.name) + ' on these nights</h3><p class="small">' + (open ? '<b>Kept open.</b> The ' + esc(u.name) + ' can still be sold for ' + fmtShort(b.checkIn) + '–' + fmtShort(b.checkOut) + ' (app and platform calendar links).' : '<b>Closed</b> for ' + fmtShort(b.checkIn) + '–' + fmtShort(b.checkOut) + ' because of this booking.') + '</p>' +
+      '<div class="actions"><button class="btn sm" id="wholeSw">' + (open ? 'Close the ' + esc(u.name) + ' now' : 'Keep the ' + esc(u.name) + ' open') + '</button></div></div>';
+  }
+  function setWhole(b, close) {
+    var u = unitOf(b); if (!u) return false;
+    if (close) {
+      var sold = data.bookings.filter(function (x) { return x.id !== b.id && A.isActive(x) && A.isDate(x.checkIn) && x.checkIn < b.checkOut && b.checkIn < x.checkOut && A.roomIds(x).indexOf(u.id) >= 0; });
+      if (sold.length) { toast('The ' + u.name + ' is already booked on these nights (' + sold.map(gname).join(', ') + '). Cancel or move one of the stays first.', true); return false; }
+    }
+    var now = nowISO(); b.holdWhole = !!close; b.changeLog = (b.changeLog || []).concat([{ at: now, what: 'whole', to: close ? 'closed' : 'open' }]); b.updatedAt = now; return true;
   }
   function changeLogHtml(b) {
     var f = (b.forceOpen || []).map(function (x) { return fmtDate(String(x.at).slice(0, 10)) + ': 4BHK opened by hand over ' + esc((x.nos || []).join(', ')) + ' — ' + esc(x.reason); });
-    var l = (b.changeLog || []).map(function (x) { return fmtDate(String(x.at).slice(0, 10)) + ': ' + (x.what === 'dates' ? 'dates changed ' + esc(x.from) + ' → ' + esc(x.to) : 'cancelled (unpaid)') + (x.reason ? ' — ' + esc(x.reason) : ''); });
+    var l = (b.changeLog || []).map(function (x) { return fmtDate(String(x.at).slice(0, 10)) + ': ' + (x.what === 'dates' ? 'dates changed ' + esc(x.from) + ' → ' + esc(x.to) : x.what === 'whole' ? '4BHK ' + (x.to === 'open' ? 'kept open' : 'closed') : 'cancelled (unpaid)') + (x.reason ? ' — ' + esc(x.reason) : ''); });
     var all = f.concat(l);
     return all.length ? '<p class="small"><b>Change history</b><br>' + all.join('<br>') + '</p>' : '';
   }
@@ -614,7 +655,7 @@
     var days = lb ? Math.floor((Date.now() - new Date(lb).getTime()) / 864e5) : null;
     if (data.bookings.length && (days === null || days >= num(S().backupDays || 7)) && !(data.meta.lastSync && (Date.now() - new Date(data.meta.lastSync).getTime()) / 864e5 < num(S().backupDays || 7)))
       out.push({ cls: 'amber', text: lb ? 'Backup overdue — last backup ' + days + ' days ago' : 'No backup yet — export one now', href: '#/backup' });
-    var xc = A.extConflicts(data, t);
+    var xc = A.extConflicts(Object.assign({}, data, { ext: liveExt() }), t);
     if (xc.length) out.push({ cls: 'red', text: 'Possible double booking: ' + xc.length + ' stay' + (xc.length > 1 ? 's' : '') + ' in the app clash with dates blocked on ' + xc.map(function (c) { return A.otaName(c.x.p); }).filter(function (v, i, a) { return a.indexOf(v) === i; }).join(', '), href: '#/guest/' + xc[0].b.id });
     var cfail = Object.keys(((data.ext || {}).status) || {}).filter(function (k) { return !data.ext.status[k].ok; });
     if (cfail.length) out.push({ cls: 'amber', text: cfail.length + ' platform calendar link' + (cfail.length > 1 ? 's' : '') + ' could not be read at the last check', href: '#/otacal' });
@@ -752,6 +793,10 @@
       '<div class="two">' + field('Check-in', '<input name="checkIn" type="date" value="' + esc(b.checkIn) + '">', e.checkIn) +
       field('Check-out', '<input name="checkOut" type="date" value="' + esc(b.checkOut) + '">', e.checkOut) + '</div>' +
       '<div class="nights" id="nights"></div>' +
+      '<div id="wholebox" class="hide"><div class="fld"><span id="wholeq">Close the 4BHK on these nights?</span>' +
+      '<label class="chk"><input type="radio" name="holdWhole" value="close"' + (b.holdWhole === true || (b.holdWhole === undefined && !formState.isNew) ? ' checked' : '') + '> Yes, close it</label>' +
+      '<label class="chk"><input type="radio" name="holdWhole" value="open"' + (b.holdWhole === false ? ' checked' : '') + '> No, keep it open for sale</label>' +
+      '<small id="wholehint"></small>' + (e.holdWhole ? '<em class="err">' + esc(e.holdWhole) + '</em>' : '') + '</div></div>' +
       '<div class="fld"><span>Rooms <small style="display:inline">— filled from the tariff × nights; type over it to change</small></span><div id="roomsBox"></div>' + (e.roomId ? '<em class="err">' + esc(e.roomId) + '</em>' : '') + '</div>' +
       '<div class="actions"><button type="button" class="btn sm" id="addRoom">' + icon('plus') + 'Add room</button><button type="button" class="btn sm" id="ratecard">Recalculate all from tariff</button></div>' +
       '<div class="two">' + field('Booking source', '<select name="source">' + options(s.sources.filter(function (x) { return x !== 'Not recorded' || x === b.source; }), b.source) + '</select>') +
@@ -828,6 +873,7 @@
       'discount', 'commission', 'gstRoomRate', 'gstFoodRate', 'gstOtherRate', 'specialRequests', 'notes', 'cancelFee', 'cancelCommission', 'billTo', 'billGstin', 'gender', 'address']
       .forEach(function (k) { if (f.elements[k]) b[k] = f.elements[k].value; });
     b.idValue = keepSecret(f, 'idValue', oldId);
+    var hw = f.querySelector('input[name=holdWhole]:checked'); if (hw) b.holdWhole = hw.value === 'close';
     b.gstOn = f.elements.gstOn.checked;
     var lines = $$('#roomsBox .roomline', f);
     b.rooms = lines.map(function (ln, i) {
@@ -847,7 +893,7 @@
   function bindForm() {
     $$('[data-jump]').forEach(function (x) { x.onclick = function () { var el = document.getElementById(x.dataset.jump); if (el) window.scrollTo({ top: el.getBoundingClientRect().top + window.scrollY - 118, behavior: 'smooth' }); }; });
     function drawRepeat() {
-      var f0 = $('#bf'), h = guestHistory(f0.elements.phone.value, formState.b.id), box = $('#repeat'); if (!box) return;
+      var f0 = $('#bf'), box = $('#repeat'); if (!f0 || !box) return; var h = guestHistory(f0.elements.phone.value, formState.b.id);
       box.innerHTML = historyCard(h, true);
       var fb = $('#rpfill'); if (!fb) return;
       fb.onclick = function () {
@@ -1080,6 +1126,13 @@
       $('#nights').textContent = n > 0 ? A.stayLabel(b) + ' · ' + (n + 1) + ' days, ' + n + ' night' + (n > 1 ? 's' : '') : (A.isDate(b.checkIn) && A.isDate(b.checkOut) ? 'Check-out must be after check-in' : 'Dates not set yet');
       var c = calc(b);
       var paidNow = formState.isNew ? A.sum((formState.pays || []).filter(function (p) { return num(p.amount) > 0; }), function (p) { return p.amount; }) : c.received;
+      var wu = unitOf(b), wshow = !!wu && (b.status === 'Confirmed' || b.status === 'Checked In');
+      $('#wholebox').classList.toggle('hide', !wshow);
+      if (wshow) {
+        $('#wholeq').textContent = 'Close the ' + wu.name + ' on these nights?';
+        var pk = peakNights(b.checkIn, b.checkOut);
+        $('#wholehint').innerHTML = pk.length && paidNow <= 0 ? '<b>Peak day' + (pk.length > 1 ? 's' : '') + ' (' + pk.map(fmtShort).join(', ') + ') and nothing paid yet:</b> keeping it open is suggested. If the ' + esc(wu.name) + ' sells, cancel or move this booking.' : 'If you keep it open, the ' + esc(wu.name) + ' can still be booked in the app and on the platforms for these nights.';
+      }
       $('#sumbar').innerHTML = '<div><small>' + (n > 0 ? n + ' night' + (n > 1 ? 's' : '') + ' · ' : '') + esc(roomsLabel(b)) + '</small><b>' + inr(b.status === 'Cancelled' ? c.cancelFee : c.total) + '</b>' +
         '<small>' + (paidNow > 0 ? 'Paid ' + inr(paidNow) + ' · due ' + inr(Math.max(0, r2((b.status === 'Cancelled' ? c.cancelFee : c.total) - paidNow))) : 'No payment yet') + '</small></div><button type="submit" class="btn primary">Save</button>';
       $('#calcbox').innerHTML = (b.status === 'Cancelled' ? row('Cancellation fee', inr(c.cancelFee)) : billRows(b, c)) +
@@ -1089,7 +1142,7 @@
       /* Only redraw the warning when its text changes: redrawing while the guest taps the box (a blur on another field
          fires "change") destroyed the checkbox under the finger, so the tick never landed. */
       var ovMsg = ov.length && b.status !== 'Cancelled' ? 'o:' + A.roomIds(b).join() + b.checkIn + b.checkOut + ov.map(function (o) { return o.id + o.status + o.checkIn + o.checkOut + o.updatedAt + forcedPair(b, o); }).join('|') : '';
-      var xo = A.isActive(b) ? A.extOverlaps(data.ext, b, S(), data.bookings).filter(function (x) { return !A.isOwnEcho(x, b); }) : [];
+      var xo = A.isActive(b) ? A.extOverlaps(liveExt(), b, S(), data.bookings).filter(function (x) { return !A.isOwnEcho(x, b); }) : [];
       if (!ov.length && xo.length) ovMsg = 'x:' + xo.map(function (x) { return A.otaName(x.p) + ' has ' + roomName(x.u) + ' blocked ' + fmtShort(x.s) + '–' + fmtShort(x.e); }).join('; ');
       var ovBox = $('#overlap');
       if (ovBox.dataset.msg !== ovMsg && /^x:/.test(ovMsg)) { ovBox.dataset.msg = ovMsg; ovBox.innerHTML = '<div class="warn"><b>Dates blocked on another platform.</b> ' + esc(ovMsg.slice(2)) + '. If this is that same booking, save it with the matching source. Otherwise these nights may already be sold.</div>'; }
@@ -1148,7 +1201,9 @@
       ev.preventDefault();
       var b = readForm(), errs = A.validateBooking(b, S());
       var ov = A.overlaps(data.bookings, b, S());
-      var ovHard = ov.filter(function (o) { return !forcedPair(b, o); }), forceNow = null;
+      if (unitOf(b) && (b.status === 'Confirmed' || b.status === 'Checked In') && b.holdWhole === undefined) errs.holdWhole = 'Choose: close the 4BHK on these nights, or keep it open.';
+      var ovSoft = ov.filter(function (o) { return !forcedPair(b, o) && keepOpenOver(b, o); });
+      var ovHard = ov.filter(function (o) { return !forcedPair(b, o) && !keepOpenOver(b, o); }), forceNow = null;
       if (ovHard.length && A.isActive(b)) {
         var canF = ovHard.every(function (o) { return wholeHouseOver(b, o); }), tk = $('#override'), fwhy = String((($('#forceWhy') || {}).value) || '').trim();
         if (canF && tk && tk.checked && fwhy) forceNow = { at: nowISO(), reason: fwhy, over: ovHard.map(function (o) { return o.id; }), nos: ovHard.map(function (o) { return o.no || gname(o); }) };
@@ -1164,12 +1219,17 @@
       });
       if (keys.length) {
         $('#errsum').innerHTML = '<div class="warn">Please fix: ' + keys.map(function (k) { return esc(errs[k]); }).join(' ') + '</div>';
+        if (keys[0] === 'holdWhole') { $('#wholebox').scrollIntoView({ block: 'center' }); return; }
         var first = f.elements[keys[0]]; if (keys[0] !== 'override' && first && first.focus) first.focus(); else (keys[0] === 'override' ? $('#overlap') : $('#errsum')).scrollIntoView({ block: 'center' });
         return;
       }
       if (forceNow && !confirm('Open the 4BHK over ' + forceNow.nos.join(', ') + '?\n\nThat booking stays active, so those nights will have two stays. Press OK only if you will sort out the room guest.')) return;
       if (forceNow) b.forceOpen = (b.forceOpen || []).concat([forceNow]);
-      var xo2 = A.isActive(b) ? A.extOverlaps(data.ext, b, S(), data.bookings).filter(function (x) { return !A.isOwnEcho(x, b); }) : [];
+      if (ovSoft.length && A.isActive(b)) {
+        if (!confirm('These nights also have ' + ovSoft.map(function (o) { return (o.no || '') + ' ' + gname(o) + ' (' + roomsLabel(o) + ', ' + (calc(o).received > 0 ? 'paid ' + inr(calc(o).received) : 'nothing paid') + ')'; }).join(', ') + ', which kept the 4BHK open.\n\nSave the 4BHK anyway? Then cancel or move that booking, or you will have two stays.')) return;
+        b.forceOpen = (b.forceOpen || []).concat([{ at: nowISO(), reason: 'Room booking had kept the 4BHK open', auto: true, over: ovSoft.map(function (o) { return o.id; }), nos: ovSoft.map(function (o) { return o.no || gname(o); }) }]);
+      }
+      var xo2 = A.isActive(b) ? A.extOverlaps(liveExt(), b, S(), data.bookings).filter(function (x) { return !A.isOwnEcho(x, b); }) : [];
       if (xo2.length && !confirm('These nights are blocked on ' + xo2.map(function (x) { return A.otaName(x.p) + ' (' + roomName(x.u) + ', ' + fmtShort(x.s) + '–' + fmtShort(x.e) + ')'; }).join(', ') + '.\n\nPress OK only if this is that same booking or you have checked the platform. Press Cancel to change the dates or room.')) return;
       if (S().gstOn && !b.gstOn && A.isActive(b) && A.nights(b.checkIn, b.checkOut) > 0 && A.roomTotal(b) / A.nights(b.checkIn, b.checkOut) > 1000 &&
           !confirm('Save this bill WITHOUT GST?\n\nYou are GST-registered and the room is above ₹1,000 per night. Only continue if your CA has confirmed no GST applies.')) return;
@@ -1318,7 +1378,7 @@
       '<button class="btn primary" data-doc="confirmation">Send confirmation (PDF)</button>' +
       (b.status === 'Checked Out' && !b.imported ? '<button class="btn primary" data-doc="invoice">Send invoice + review request (PDF)</button>' : '') +
       '<a class="btn" href="#/bill/' + b.id + '/confirmation">View confirmation</a>' + (b.status === 'Checked Out' ? '<a class="btn" href="#/bill/' + b.id + '/invoice">View invoice</a>' : '') + '</div>' +
-      revisionHtml(b) + changeLogHtml(b) +
+      revisionHtml(b) + wholeHtml(b) + changeLogHtml(b) +
       '<p class="small">' + (b.imported ? 'Imported from your old sheet' + ((b.oldInvoices || []).length ? ' · old invoice ' + esc(b.oldInvoices.join(', ')) : '') + '. No new invoice is made for old stays.' :
         (b.status === 'Checked Out' ? 'Tax invoice ' + esc(b.invoiceNo || '(numbered at the next sync)') + ' is saved in the booking’s Drive folder.' : 'The tax invoice is made automatically when you mark the guest Checked Out, then one tap sends it with the review request.')) +
       ' Send opens your share menu with the PDF attached: choose WhatsApp, then the guest. Needs internet and Sheet sync.</p></div>' +
@@ -1370,6 +1430,7 @@
           };
         });
         bindRevision(b); bindWelcome(b); bindFeedback(b);
+        var wsw = $('#wholeSw'); if (wsw) wsw.onclick = function () { var lb = booking(b.id); if (setWhole(lb, lb.holdWhole === false)) save().then(function () { toast(lb.holdWhole ? 'The 4BHK is closed for these nights' : 'The 4BHK stays open for these nights'); render(); }); };
         $$('[data-msg="prearrival"]').forEach(function (a) { a.addEventListener('click', function () { b.preArrivalAt = nowISO(); b.updatedAt = nowISO(); save(); }); });
         $$('[data-msg="checkoutbill"]').forEach(function (a) { a.addEventListener('click', function () { b.billMsgAt = nowISO(); b.updatedAt = nowISO(); save(); }); });
         $$('[data-delpay]').forEach(function (btn) {
@@ -1942,6 +2003,7 @@
           if (!refund && amt > c.outstanding + 0.005 && !confirm('This is more than the balance of ' + inr(c.outstanding) + '. Save anyway?')) return;
           data.payments.push({ id: uid(), bookingId: b.id, type: refund ? 'refund' : 'payment', amount: amt, date: d, method: f.elements.method.value, ref: f.elements.ref.value.trim(), createdAt: nowISO(), updatedAt: nowISO() });
           b.updatedAt = nowISO();
+          if (!refund && b.holdWhole === false && unitOf(b) && A.isActive(b) && b.status !== 'Checked Out' && confirm('Payment received. Close the ' + unitOf(b).name + ' for ' + fmtShort(b.checkIn) + '–' + fmtShort(b.checkOut) + ' now?')) setWhole(b, true);
           save().then(function () { toast((refund ? 'Refund ' : 'Payment ') + inr(amt) + ' saved'); location.replace('#/guest/' + b.id); });
         };
       }
@@ -2375,9 +2437,9 @@
   /* ---------- ROOM CALENDAR + availability + cleaning ---------- */
   var calMonth = null;
   /* Platform blocks covering this room on this night (the 4BHK counts as all its rooms). */
-  function extAt(roomId, ds) { return A.extOverlaps(data.ext, { id: '__cal__', rooms: [{ roomId: roomId }], checkIn: ds, checkOut: A.addDays(ds, 1) }, S(), data.bookings); }
+  function extAt(roomId, ds) { return A.extOverlaps(liveExt(), { id: '__cal__', rooms: [{ roomId: roomId }], checkIn: ds, checkOut: A.addDays(ds, 1) }, S(), data.bookings); }
   /* v2.0.9: platform clash for a stay on one night, judged by the stay's own rooms (so a 4BHK closure caused by one of its rooms is not a clash) */
-  function extClashFor(b, ds) { return A.extOverlaps(data.ext, { id: b.id, status: b.status, rooms: (b.rooms || []), roomId: b.roomId, checkIn: ds, checkOut: A.addDays(ds, 1) }, S(), data.bookings).some(function (x) { return !A.isOwnEcho(x, b); }); }
+  function extClashFor(b, ds) { return A.extOverlaps(liveExt(), { id: b.id, status: b.status, rooms: (b.rooms || []), roomId: b.roomId, checkIn: ds, checkOut: A.addDays(ds, 1) }, S(), data.bookings).some(function (x) { return !A.isOwnEcho(x, b); }); }
   /* Version 2.0: the room calendar draws each stay as one bar with the guest's name. Tap (or drag with a mouse)
      across empty nights to start a booking for those dates. */
   function roomsNav(on) {
@@ -2394,7 +2456,7 @@
     }
     head += '</tr>';
     function cellInfo(r, ds) {
-      var bk = data.bookings.filter(function (b) { return A.blockedIds(A.roomIds(b), s).indexOf(r.id) >= 0 && (A.isActive(b) || b.status === 'Enquiry') && A.isDate(b.checkIn) && b.checkIn <= ds && b.checkOut > ds; });
+      var bk = data.bookings.filter(function (b) { return A.blockedIds(A.roomIds(b), s).indexOf(r.id) >= 0 && !(b.holdWhole === false && (r.includes || []).length && A.roomIds(b).indexOf(r.id) < 0) && (A.isActive(b) || b.status === 'Enquiry') && A.isDate(b.checkIn) && b.checkIn <= ds && b.checkOut > ds; });
       if (bk.length) {
         var b = bk[0], xclash = A.isActive(b) && extClashFor(b, ds);
         /* on the whole-house row (4BHK), two of its rooms booked by different guests is not a clash; it is one only when the 4BHK itself is booked too */
@@ -3130,6 +3192,12 @@
     var same = ((data.ext || {}).blocks || []).filter(function (y) { return y.p === x.p && y.s === x.s && y.e === x.e && y.u !== x.u; });
     /* stays already in the app on these nights and rooms (a booking added with a different source or dates) */
     var inApp = data.bookings.filter(function (b) { return A.isActive(b) && A.isDate(b.checkIn) && b.checkIn < x.e && x.s < b.checkOut && A.blockedIds(A.roomIds(b), S()).indexOf(x.u) >= 0; });
+    var cl0 = clearedOf(x);
+    if (cl0) return { title: name + ' block', back: '#/calendar', html: '<div class="card"><h3>Cleared by hand</h3><div class="row"><span>Room</span><b>' + esc(roomName(x.u)) + '</b></div><div class="row"><span>Dates</span><b>' + fmtShort(x.s) + ' – ' + fmtShort(x.e) + '</b></div>' +
+      '<p class="small">Cleared ' + fmtDate(String(cl0.at).slice(0, 10)) + ': ' + esc(cl0.reason) + '. ' + esc(name) + ' still sends these dates, so they may still be closed there.</p><div class="actions"><button class="btn" id="xrestore">Show this block again</button></div></div>',
+      after: function () { $('#xrestore').onclick = function () { S().extCleared = (S().extCleared || []).filter(function (c) { return c.k !== cl0.k; }); save().then(function () { toast('Block shown again'); location.replace('#/calendar'); }); }; } };
+    /* blocks on the same platform, overlapping these dates, on the 4BHK or its rooms (the closure the platform made) */
+    var linked = ((data.ext || {}).blocks || []).filter(function (y) { return y.p === x.p && blkKey(y) !== blkKey(x) && y.s < x.e && x.s < y.e && !clearedOf(y) && (A.blockedIds([x.u], S()).indexOf(y.u) >= 0 || A.blockedIds([y.u], S()).indexOf(x.u) >= 0); });
     var html = '<div class="card"><h3>Booked on ' + esc(name) + '</h3>' +
       '<div class="row"><span>Room</span><b>' + esc(roomName(x.u)) + '</b></div>' +
       '<div class="row"><span>Check-in</span><b>' + fmtDate(x.s) + '</b></div>' +
@@ -3139,8 +3207,19 @@
       '<p class="small">' + esc(name) + '’s calendar link sends only these dates. The guest’s name, phone and amount are in the ' + esc(name) + ' app or extranet. Add them here once, and this bar turns into a normal booking with payments, invoice and check-in.</p>' +
       '<a class="btn primary" href="#/new/' + ['roomId=' + encodeURIComponent(x.u), 'checkIn=' + x.s, 'checkOut=' + x.e, 'source=' + encodeURIComponent(name)].join('&') + '">Add guest details</a></div>' +
       (inApp.length ? '<div class="warn"><b>Already in the app on these nights:</b> ' + inApp.map(function (b) { return '<a href="#/guest/' + b.id + '">' + esc(gname(b) + ' · ' + roomsLabel(b) + ' · ' + b.source) + '</a>'; }).join(', ') + '. If it is the same guest, open that booking and set Booking source to ' + esc(name) + ' and the same dates, instead of adding a new one.</div>' : '') +
+      '<div class="card"><h3>Cancelled on ' + esc(name) + '?</h3><p class="small">If this reservation is cancelled (or will not come), clear the block so these nights show free in the app' + (linked.length ? ', together with ' + esc(linked.map(function (y) { return roomName(y.u) + ' ' + fmtShort(y.s) + '–' + fmtShort(y.e); }).join(', ')) + ' closed by ' + esc(name) + ' for it' : '') + '. Also open the dates in ' + esc(name) + ' itself, or it stays closed there.</p>' +
+      '<div class="actions"><button class="btn danger" id="xclear">Clear this block</button></div></div>' +
       '<p class="small"><a href="#/otacal">Platform calendar links ›</a></p>';
-    return { title: name + ' booking', back: '#/calendar', html: html };
+    return { title: name + ' booking', back: '#/calendar', html: html, after: function () {
+      $('#xclear').onclick = function () {
+        var all = [x].concat(linked);
+        var why = prompt('Clear ' + all.map(function (y) { return roomName(y.u) + ' ' + fmtShort(y.s) + '–' + fmtShort(y.e); }).join(', ') + ' from the app?\nThe nights will show free here. ' + name + ' is not changed.\n\nReason (required), e.g. guest cancelled:');
+        if (why == null) return; if (!String(why).trim()) return toast('Please give a reason. Nothing was changed.', true);
+        var now = nowISO(); pruneCleared();
+        S().extCleared = (S().extCleared || []).concat(all.map(function (y) { return { k: blkKey(y), p: y.p, u: y.u, s: y.s, e: y.e, at: now, reason: why.trim() }; }));
+        save().then(function () { toast('Cleared. Remember to open the dates on ' + name + ' too.'); location.replace('#/calendar'); });
+      };
+    } };
   };
 
   /* ---------- PLATFORM CALENDARS (iCal) ---------- */
@@ -3162,9 +3241,11 @@
             field('2. ' + o.name + '’s calendar link for this room', '<input data-ic="' + esc(r.id) + '" data-p="' + o.id + '" value="' + esc((r.ical || {})[o.id] || '') + '" placeholder="Paste the https:// link" inputmode="url" autocomplete="off">') + stat(r, o.id) + '</details>';
         }).join('') + '</div>';
       }).join('') + '<button class="btn primary big" type="submit">Save links</button></form>' +
+      ((S().extCleared || []).length ? '<div class="card"><h3>Blocks cleared by hand</h3>' + S().extCleared.map(function (c) { return '<div class="row"><span>' + esc(A.otaName(c.p)) + ' · ' + esc(roomName(c.u)) + ' · ' + fmtShort(c.s) + '–' + fmtShort(c.e) + '<br><small>' + esc(c.reason) + '</small></span><button type="button" class="btn sm" data-unclear="' + esc(c.k) + '">Show again</button></div>'; }).join('') + '</div>' : '') +
       '<p class="small">The 4BHK link also shows nights booked in any of its rooms, and each room’s link shows nights the 4BHK is booked. Keep these links private: anyone with one can see which dates are taken.</p>';
     return {
       title: 'Platform calendars', tab: 'more', back: '#/more', html: html, after: function () {
+        $$('[data-unclear]').forEach(function (x) { x.onclick = function () { S().extCleared = (S().extCleared || []).filter(function (c) { return c.k !== x.dataset.unclear; }); save().then(function () { toast('Block shown again'); render(); }); }; });
         $$('[data-cp]').forEach(function (x) {
           x.onclick = function () {
             var v = x.parentNode.querySelector('[data-feed]').value;
@@ -3380,7 +3461,7 @@
         return '<div class="roomedit"><input data-sv="' + i + '" data-k="name" value="' + esc(v.name) + '" placeholder="e.g. Bonfire" aria-label="Service name"><input data-sv="' + i + '" data-k="rate" type="number" inputmode="decimal" min="0" step="any" value="' + esc(num(v.rate) || '') + '" placeholder="₹ each" aria-label="Default price"><button type="button" class="x" data-rmsv="' + i + '" aria-label="Remove service">−</button></div>';
       }).join('') + '</div><button type="button" class="btn sm" id="addsv">' + icon('plus') + 'Add service</button><p class="small">Shown in the list when you add a service to a day of a booking (quantity × price). You can also type a one-off service there.</p></div>' +
       '<div class="card"><h3>Season rate card</h3><div id="seasons">' + s.seasons.map(function (se, i) {
-        return '<div class="season"><div class="two"><input data-s="' + i + '" data-k="name" value="' + esc(se.name) + '" placeholder="Season name"><button type="button" class="btn sm danger" data-dels="' + i + '">Remove</button></div><div class="two"><input type="date" data-s="' + i + '" data-k="from" value="' + esc(se.from) + '"><input type="date" data-s="' + i + '" data-k="to" value="' + esc(se.to) + '"></div>' +
+        return '<div class="season"><div class="two"><input data-s="' + i + '" data-k="name" value="' + esc(se.name) + '" placeholder="Season name"><button type="button" class="btn sm danger" data-dels="' + i + '">Remove</button></div><div class="two"><label class="chk" style="grid-column:1/-1"><input type="checkbox" data-s="' + i + '" data-k="peak"' + (isPeakSeason(se) ? ' checked' : '') + '> Peak days (a room booking asks before closing the 4BHK; unpaid: keep it open)</label><input type="date" data-s="' + i + '" data-k="from" value="' + esc(se.from) + '"><input type="date" data-s="' + i + '" data-k="to" value="' + esc(se.to) + '"></div>' +
           s.rooms.filter(function (r) { return r.active !== false; }).map(function (r) { return '<label class="fld inline2"><span>' + esc(r.name) + ' ₹/night</span><input type="number" inputmode="decimal" data-s="' + i + '" data-room="' + r.id + '" value="' + esc((se.rates || {})[r.id] || '') + '"></label>'; }).join('') + '</div>';
       }).join('') + '</div><button type="button" class="btn sm" id="addseason">' + icon('plus') + 'Add season</button><p class="small">On the booking form, room charges use the season rate for each night that falls in a season, otherwise the base tariff.</p></div>' +
       '<div class="card"><h3>Payments & reviews</h3><div class="two">' + field('Token amount ₹', '<input name="tokenAmount" type="number" inputmode="decimal" min="0" value="' + esc(s.tokenAmount) + '">') +
@@ -3430,7 +3511,7 @@
           s.services = s.services || []; $$('[data-sv]', f).forEach(function (el) { var v = s.services[+el.dataset.sv]; if (!v) return; if (el.dataset.k === 'rate') v.rate = r2(el.value); else v.name = el.value.trim(); });
           $$('[data-s]', f).forEach(function (el) {
             var se = s.seasons[+el.dataset.s];
-            if (el.dataset.room) { se.rates = se.rates || {}; se.rates[el.dataset.room] = r2(el.value); } else se[el.dataset.k] = el.value;
+            if (el.dataset.room) { se.rates = se.rates || {}; se.rates[el.dataset.room] = r2(el.value); } else if (el.dataset.k === 'peak') se.peak = el.checked; else se[el.dataset.k] = el.value;
           });
         }
         $('#logopick').onclick = function () { $('#logofile').click(); };
