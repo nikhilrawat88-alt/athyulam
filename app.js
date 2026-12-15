@@ -2,7 +2,7 @@
 (function () {
   'use strict';
   var A = AH, inr = A.inr, num = A.num, r2 = A.r2;
-  var APP_VERSION = '2.3.0';
+  var APP_VERSION = '2.3.1';
 
   /* ---------- tiny helpers ---------- */
   function $(s, el) { return (el || document).querySelector(s); }
@@ -669,7 +669,7 @@
     if (cfail.length) out.push({ cls: 'amber', text: cfail.length + ' platform calendar link' + (cfail.length > 1 ? 's' : '') + ' could not be read at the last check', href: '#/otacal' });
     var notReady = physicalRooms().filter(function (r) { var x = roomToday(r, t); return x.arr && hkOf(r) !== 'ready'; });
     if (notReady.length) out.push({ cls: 'red', text: notReady.length + ' room' + (notReady.length > 1 ? 's' : '') + ' not ready for today’s arrival: ' + notReady.map(function (r) { return r.name; }).join(', '), href: '#/housekeeping' });
-    if (window.AHLaundry) AHLaundry.alerts().filter(function (a) { return a.cls === 'red'; }).forEach(function (a) { out.push({ cls: 'red', text: 'Laundry: ' + a.text, href: a.href }); });
+    if (window.AHLaundry) AHLaundry.alerts().filter(function (a) { return a.cls === 'red' || a.home; }).forEach(function (a) { out.push({ cls: a.cls, text: 'Laundry: ' + a.text, href: a.href }); });
     return out;
   }
 
@@ -1431,7 +1431,7 @@
             }
             b.status = st; b.updatedAt = nowISO();
             if (st === 'Checked In') b.checkedInAt = nowISO();
-            if (st === 'Checked Out') { b.checkedOutAt = nowISO(); b.checkedOutOn = today(); var strip = []; S().rooms.forEach(function (x) { if (A.blockedIds(A.roomIds(b), S()).indexOf(x.id) >= 0 || A.roomIds(b).indexOf(x.id) >= 0) { if (hkOf(x) !== 'dirty') strip.push(x.id); setHk(x, 'dirty'); } }); if (window.AHLaundry) AHLaundry.onCheckout(strip, b); }
+            if (st === 'Checked Out') { b.checkedOutAt = nowISO(); b.checkedOutOn = today(); var strip = []; S().rooms.forEach(function (x) { if (A.blockedIds(A.roomIds(b), S()).indexOf(x.id) >= 0 || A.roomIds(b).indexOf(x.id) >= 0) { strip.push(x.id); setHk(x, 'dirty'); } }); if (window.AHLaundry) AHLaundry.onCheckout(strip, b); }
             save().then(function () {
               toast(st === 'Checked Out' ? 'Checked out — making the invoice…' : 'Status: ' + st); render();
               /* 2.1.5: invoice is made straight after check-out; the button turns into one tap to send it with the review request */
@@ -2555,7 +2555,7 @@
      step, so the Sheet and older app versions still understand it). Check-out marks the rooms Dirty. */
   var HK = { dirty: 'Dirty', cleaning: 'Cleaning', ready: 'Ready' };
   function hkOf(r) { if (r.clean !== false) return 'ready'; return r.hk === 'cleaning' ? 'cleaning' : 'dirty'; }
-  function setHk(r, st) { r.hk = st; r.clean = st === 'ready'; r.hkAt = nowISO(); }
+  function setHk(r, st) { r.hk = st; r.clean = st === 'ready'; r.hkAt = nowISO(); if (st === 'ready' && window.AHLaundry && AHLaundry.roomReady) AHLaundry.roomReady(r.id); }
   function physicalRooms() { return A.activeRooms(S()).filter(function (r) { return !(r.includes || []).length; }); }
   function roomToday(r, t) {
     var s = S(), on = function (b) { return A.blockedIds(A.roomIds(b), s).indexOf(r.id) >= 0 && A.isActive(b) && A.isDate(b.checkIn); };
@@ -3681,7 +3681,7 @@
         Object.keys(j.folders || {}).forEach(function (id) { var bk = booking(id); if (bk) bk.driveUrl = j.folders[id]; });
         return save(true).then(function () {
           /* records were replaced by the merged copy: redraw so buttons act on the fresh records (not while a form is open) */
-          if (j.data && !/^#\/(new|edit|gx|pay|qnew|qedit|settings|importbk|import|formc|staffedit|leave|laundry(send|recv|pay|collect|stock|setup)|pricingsetup|pricequote)/.test(location.hash)) render();
+          if (j.data && !/^#\/(new|edit|gx|pay|qnew|qedit|settings|importbk|import|formc|staffedit|leave|laundry(send|recv|pay|collect|stock|setup|count|got|bill)|pricingsetup|pricequote)/.test(location.hash)) render();
           if (manual) toast('Synced to Google Sheet'); return uploadDocs(manual);
         }).then(function () { if (docsRedraw && /^#\/gx\//.test(location.hash)) try { docsRedraw(); } catch (e) { /* screen changed */ }
         });
@@ -3911,5 +3911,7 @@
   });
   window.AHApp = { _data: function () { return data; }, _save: function () { return save(true); }, _sync: function () { return waitSync(); }, go: go,
     /* Version 2.0.8: used by staff-leave.js */
-    ext: { routes: routes, S: S, save: save, render: render, go: go, esc: esc, field: field, options: options, tile: tile, empty: empty, inr: inr, expenses: function () { return data.expenses; }, fmtDate: fmtDate, fmtShort: fmtShort, fmtMonth: fmtMonth, today: today, uid: uid, nowISO: nowISO, toast: toast } };
+    ext: { routes: routes, S: S, save: save, render: render, go: go, esc: esc, field: field, options: options, tile: tile, empty: empty, inr: inr, expenses: function () { return data.expenses; }, fmtDate: fmtDate, fmtShort: fmtShort, fmtMonth: fmtMonth, today: today, uid: uid, nowISO: nowISO, toast: toast,
+      /* 2.3.1: used by laundry.js for the laundry slip photo (kept on this phone) */
+      filePut: filePut, fileGet: fileGet, compressImage: compressImage, haptic: haptic } };
 })();

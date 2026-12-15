@@ -1,6 +1,8 @@
-/* Athulyam Homes Guest Manager — Laundry tracker screens (version 2.1.6). Rules: laundry-logic.js (AHLaundryRules).
-   Screens: #/laundry (overview), #/laundrysend, #/laundryrecv/<id>, #/laundrybatch/<id>, #/laundrypay/<id>,
-   #/laundrycollect, #/laundrystock, #/laundrysetup. Data is in Settings (see laundry-logic.js). */
+/* Athulyam Homes Guest Manager — Laundry tracker screens (version 2.3.1). Rules: laundry-logic.js (AHLaundryRules).
+   Screens: #/laundry (3 big buttons for staff + owner details), #/laundrysend, #/laundrygot, #/laundryrecv/<id>,
+   #/laundrybill, #/laundrybatch/<id>, #/laundrypay/<id>, #/laundrycount, #/laundrycollect, #/laundrystock, #/laundrysetup.
+   2.3.1: single-bed linen, − / + counting, laundry slip photo (kept on the phone that took it), monthly count.
+   Data is in Settings (see laundry-logic.js). */
 (function () {
   'use strict';
   var H = window.AHApp && window.AHApp.ext, L = window.AHLaundryRules;
@@ -27,6 +29,56 @@
     var out = L.batchPieces(b, function (k) { return L.outstanding(b, k); }), sent = L.batchPieces(b, function (k) { return Number(b.items[k]) || 0; });
     return '<a class="card linkcard" href="#/laundrybatch/' + esc(b.id) + '"><div class="lvrow"><div><b>' + esc(b.no) + '</b> · ' + esc(b.vendor || 'Laundry') + '<br><small>Sent ' + H.fmtDate(b.sentDate) + ' · ' + pcs(sent) + (out ? ' · ' + out + ' still out' : '') + '</small></div>' + badge(b) + '</div></a>';
   }
+  /* ---------- 2.3.1 simple parts: style, − / + counter, size tag, slip photo ---------- */
+  (function css() {
+    if (document.getElementById('lnd-css')) return; var st = document.createElement('style'); st.id = 'lnd-css';
+    st.textContent = '.lbig{display:grid;gap:10px;margin:4px 0 14px}.lbig a{display:flex;align-items:center;gap:14px;padding:18px 16px;border-radius:var(--r);text-decoration:none;font:700 19px var(--sans);background:var(--green);color:#fff;border-bottom:3px solid var(--gold)}' +
+      '.lbig a.alt{background:var(--card);color:var(--green);border:1px solid var(--green);border-bottom:3px solid var(--gold)}.lbig a span.n{margin-left:auto;font:600 14px var(--sans);background:var(--gold);color:var(--green);border-radius:20px;padding:3px 10px}.lbig a i{font-style:normal;font-size:26px;width:30px;text-align:center}' +
+      '.litem{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 0;border-bottom:1px solid var(--line)}.litem:last-child{border-bottom:0}.litem .nm{font-weight:600;font-size:16px;line-height:1.25}.litem .nm small{display:block;font-weight:400;color:var(--muted);font-size:12px}' +
+      '.stp{display:flex;align-items:center;gap:6px;flex:none}.stp button{width:48px;height:48px;border-radius:12px;border:1px solid var(--green);background:var(--card);color:var(--green);font:700 24px var(--sans);line-height:1;touch-action:manipulation}.stp button.p{background:var(--green);color:#fff}' +
+      '.stp input{width:58px;height:48px;text-align:center;font:700 20px var(--sans);padding:0;margin:0}.sz{display:inline-block;font:700 10px var(--sans);letter-spacing:.04em;padding:1px 6px;border-radius:6px;margin-right:6px;vertical-align:2px;background:#e8efe9;color:var(--green)}.sz.s{background:#f3e9d2;color:#7a5a12}' +
+      '.slip{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:8px 0 12px}.slip img{width:64px;height:64px;object-fit:cover;border-radius:8px;border:1px solid var(--line)}.slipthumbs img{width:96px;height:96px;object-fit:cover;border-radius:8px;border:1px solid var(--line);margin:0 8px 8px 0}' +
+      '.lextra{color:#7a5a12;font-size:13px;margin:6px 0 0}details.lown>summary{font:600 15px var(--sans);color:var(--green);padding:12px 2px;cursor:pointer}';
+    document.head.appendChild(st);
+  })();
+  function sizeTag(name) { var n = String(name).toLowerCase(); if (/single|small/.test(n)) return '<span class="sz s">SINGLE</span>'; if (/double|\(big\)/.test(n)) return '<span class="sz">DOUBLE</span>'; return ''; }
+  function stepper(name, val, max) { return '<div class="stp"><button type="button" data-step="-1" aria-label="One less">−</button><input name="' + esc(name) + '" type="number" inputmode="numeric" min="0"' + (max != null ? ' max="' + max + '"' : '') + ' step="1" value="' + esc(val == null ? 0 : val) + '"><button type="button" class="p" data-step="1" aria-label="One more">+</button></div>'; }
+  function shortName(name) { var t = sizeTag(name); if (!t) return name; var x = String(name).replace(/^(double|single|small)\s+/i, '').replace(/\s*\((big|small)\)/i, ''); return x.charAt(0).toUpperCase() + x.slice(1); }
+  function itemRow(label, sub, ctl) { return '<div class="litem"><div class="nm">' + sizeTag(label) + esc(shortName(label)) + (sub ? '<small>' + sub + '</small>' : '') + '</div>' + ctl + '</div>'; }
+  function wireSteppers(root) {
+    root.addEventListener('click', function (e) {
+      var b = e.target.closest && e.target.closest("[data-step]"); if (!b || !root.contains(b)) return;
+      e.preventDefault(); var inp = b.parentNode.querySelector('input'), v = Math.floor(Number(inp.value) || 0) + Number(b.dataset.step), mx = inp.getAttribute('max');
+      if (v < 0) v = 0; if (mx !== null && mx !== '' && v > Number(mx)) v = Number(mx);
+      inp.value = v; if (H.haptic) H.haptic(); inp.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+  }
+  /* Laundry slip photo: shrunk and kept on this phone (not copied to Drive or other phones). */
+  function slipPicker() { return H.filePut ? '<div class="slip"><label class="btn"><span>📷 Photo of laundry slip</span><input type="file" accept="image/*" capture="environment" hidden data-slip></label><span data-slipok class="small"></span></div>' : ''; }
+  function wireSlip(root, cb) {
+    var inp = root.querySelector('[data-slip]'); if (!inp) return;
+    inp.onchange = function () {
+      var file = inp.files && inp.files[0]; if (!file) return; var ok = root.querySelector('[data-slipok]'); ok.textContent = 'Saving photo…';
+      H.compressImage(file, { maxBytes: 150 * 1024, side: 1600 }).then(function (out) {
+        var id = 'slip-' + H.uid(); return H.filePut(id, out.blob).then(function () { cb({ fileId: id, at: H.nowISO() }); ok.innerHTML = '<img alt="Slip photo" src="' + URL.createObjectURL(out.blob) + '"> Photo saved'; });
+      }).catch(function (e) { ok.textContent = 'Photo not saved: ' + (e && e.message || e); });
+    };
+  }
+  function slipThumbs(list) {
+    list = list.filter(function (x) { return x && x.fileId; }); if (!list.length) return '';
+    return '<div class="card"><h3>Laundry slip photos</h3><div class="slipthumbs">' + list.map(function (x) { return '<span data-slipimg="' + esc(x.fileId) + '"></span>'; }).join('') + '</div><p class="small">Photos stay on the phone that took them.</p></div>';
+  }
+  function drawSlips() {
+    if (!H.fileGet) return;
+    $$('[data-slipimg]').forEach(function (el) {
+      H.fileGet(el.dataset.slipimg).then(function (bl) {
+        if (!bl) { el.innerHTML = '<small>Photo is on another phone</small>'; return; }
+        var u = URL.createObjectURL(bl); el.innerHTML = '<a href="' + u + '" target="_blank" rel="noopener"><img alt="Laundry slip" src="' + u + '"></a>';
+      }).catch(function () {});
+    });
+  }
+  function upgrade() { var s = S(); if (!s.linenV231 && L.upgrade231(s, H.uid)) { H.save(); } }
+
   function unpaidTotal(s) { return s.laundryBatches.reduce(function (t, b) { return t + L.due(b); }, 0); }
 
   /* small card for the Housekeeping board */
@@ -37,43 +89,90 @@
   }
 
   routes.laundry = function () {
+    upgrade();
     var s = S(), its = L.items(s), t = H.today();
     if (!its.length) return { title: 'Laundry', back: '#/housekeeping', tab: 'calendar', html: empty('Set up your linen first: items, rate per piece and what each room uses.', '<a class="btn primary" href="#/laundrysetup">Set up linen</a>') };
     var al = L.alerts(s, t), open = s.laundryBatches.filter(L.batchOpen), rest = s.laundryBatches.filter(function (b) { return !L.batchOpen(b); }).slice(-15).reverse();
     var tot = { l: 0, d: 0 }; its.forEach(function (i) { tot.l += L.atLaundry(s, i.id); tot.d += L.dirty(s, i.id); });
-    var html = (al.length ? '<div class="card alertcard"><h3>Needs attention</h3>' + al.map(function (a) { return '<p><a href="' + a.href + '" style="color:' + (a.cls === 'red' ? 'var(--red)' : 'inherit') + '">' + esc(a.text) + ' ›</a></p>'; }).join('') + '</div>' : '') +
-      '<div class="tiles">' + tile('At laundry', String(tot.l), open.length + ' batch' + (open.length === 1 ? '' : 'es')) + tile('Dirty pile', String(tot.d), 'waiting to send') + tile('Unpaid to laundry', inr(unpaidTotal(s)), '', unpaidTotal(s) > 0 ? 'bad' : '') + '</div>' +
-      '<div class="actions"><a class="btn primary" href="#/laundrysend">Send to laundry</a><a class="btn" href="#/laundrycollect">Add dirty linen</a></div>' +
+    var toPay = s.laundryBatches.filter(function (b) { return L.batchDone(b) && (b.bill == null || L.due(b) > 0); });
+    var gotHref = open.length === 1 ? '#/laundryrecv/' + open[0].id : '#/laundrygot', payHref = toPay.length === 1 ? '#/laundrypay/' + toPay[0].id : '#/laundrybill';
+    var odd = al.filter(function (a) { return /counts do not add up/.test(a.text); });
+    if (odd.length > 1) al = al.filter(function (a) { return odd.indexOf(a) < 0 && a.href !== '#/laundrycount'; }).concat([{ cls: 'amber', href: '#/laundrycount', text: 'Numbers do not add up for ' + odd.length + ' items — tap to count linen' }]);
+    var html = '<div class="lbig">' +
+      '<a href="#/laundrysend"><i>🧺</i>Give to laundry' + (tot.d ? '<span class="n">' + tot.d + ' dirty</span>' : '') + '</a>' +
+      '<a href="' + gotHref + '"' + (open.length ? '' : ' class="alt"') + '><i>✅</i>Got back' + (tot.l ? '<span class="n">' + tot.l + ' out</span>' : '') + '</a>' +
+      '<a href="' + payHref + '"' + (toPay.length ? '' : ' class="alt"') + '><i>₹</i>Pay bill' + (unpaidTotal(s) > 0 ? '<span class="n">' + inr(unpaidTotal(s)) + '</span>' : toPay.length ? '<span class="n">enter bill</span>' : '') + '</a>' +
+      '</div>' +
+      (al.length ? '<div class="card alertcard">' + al.map(function (a) { return '<p><a href="' + a.href + '" style="color:' + (a.cls === 'red' ? 'var(--red)' : 'inherit') + '">' + esc(a.text) + ' ›</a></p>'; }).join('') + '</div>' : '') +
+      '<div class="actions"><a class="btn" href="#/laundrycount">Count linen</a><a class="btn" href="#/laundrycollect">Add dirty linen</a></div>' +
+      '<details class="lown"><summary>Full details (owner)</summary>' +
       '<div class="card"><h3>Linen position</h3><div style="overflow-x:auto"><table class="tbl"><tr><th>Item</th><th>Owned</th><th>Rooms</th><th>Store</th><th>Dirty</th><th>Laundry</th></tr>' + its.map(function (i) {
         var p = L.position(s, i.id);
         return '<tr><td>' + esc(i.name) + '</td><td>' + p.owned + '</td><td>' + p.inRooms + '</td><td' + (p.store < 0 || (p.need && p.store < p.need) ? ' class="due"' : '') + '>' + p.store + '</td><td>' + p.dirty + '</td><td>' + p.laundry + '</td></tr>';
       }).join('') + '</table></div><p class="small">Rooms = linen on beds in rooms that are not Dirty. Store = clean pieces left (owned − rooms − dirty − laundry). Check-out puts the room’s linen on the dirty pile by itself.</p></div>' +
       '<h2>At the laundry</h2>' + (open.length ? open.map(batchLine).join('') : '<p class="small">Nothing at the laundry.</p>') +
       (rest.length ? '<h2>Earlier batches</h2>' + rest.map(batchLine).join('') : '') +
-      '<div class="actions"><a class="btn" href="#/laundrystock">Stock: add / discard / count</a><a class="btn" href="#/laundrysetup">Linen setup & rates</a></div>';
+      '<div class="actions"><a class="btn" href="#/laundrystock">Stock: add / discard / count</a><a class="btn" href="#/laundrysetup">Linen setup & rates</a></div></details>';
     return { title: 'Laundry', back: '#/housekeeping', tab: 'calendar', html: html };
   };
 
-  function countInputs(prefix, vals, hint) {
-    return L.items(S()).map(function (i) { return field(i.name + (hint ? hint(i) : ''), '<input name="' + prefix + i.id + '" type="number" inputmode="numeric" min="0" step="1" value="' + esc(vals[i.id] || '') + '">'); }).join('');
-  }
+  routes.laundrygot = function () {
+    var open = S().laundryBatches.filter(L.batchOpen);
+    if (open.length === 1) { setTimeout(function () { location.replace('#/laundryrecv/' + open[0].id); }, 0); }
+    return { title: 'Got back', back: '#/laundry', tab: 'calendar', html: open.length ? '<p class="small">Which trip came back?</p>' + open.map(batchLine).join('') : empty('Nothing is at the laundry right now.') };
+  };
+  routes.laundrybill = function () {
+    var list = S().laundryBatches.filter(function (b) { return L.batchDone(b) && (b.bill == null || L.due(b) > 0); });
+    return { title: 'Pay laundry bill', back: '#/laundry', tab: 'calendar', html: list.length ? list.map(function (b) { return batchLine(b).replace('#/laundrybatch/', '#/laundrypay/'); }).join('') : empty('No laundry bill to pay. A bill comes here once all pieces of a trip are back.') };
+  };
+
+  routes.laundrycount = function () {
+    upgrade();
+    var s = S(), its = L.items(s);
+    if (!its.length) return { title: 'Count linen', back: '#/laundry', html: empty('Set up your linen first.', '<a class="btn primary" href="#/laundrysetup">Set up linen</a>') };
+    var html = '<form id="lcn" novalidate><div class="card"><h3>Count linen</h3><p class="small">Count only two places: the <b>clean cupboard</b> and the <b>dirty pile</b>. Linen on beds and at the laundry is counted by the app. Numbers start at what the app expects — change them to what you really see.</p></div>' +
+      its.map(function (i) {
+        var p = L.position(s, i.id);
+        return '<div class="card"><h3>' + sizeTag(i.name) + esc(shortName(i.name)) + '</h3>' + itemRow('Clean in cupboard', 'app expects ' + Math.max(p.store, 0), stepper('st_' + i.id, Math.max(p.store, 0))) + itemRow('Dirty pile', 'app expects ' + p.dirty, stepper('dr_' + i.id, p.dirty)) + '<p class="small" style="margin:6px 0 0">On beds ' + p.inRooms + ' · at laundry ' + p.laundry + '</p></div>';
+      }).join('') + '<div id="lcnerr"></div><button class="btn primary big" type="submit">Save count</button></form>';
+    return {
+      title: 'Count linen', back: '#/laundry', tab: 'calendar', html: html, after: function () {
+        var f = $('#lcn'); wireSteppers(f);
+        f.onsubmit = function (ev) {
+          ev.preventDefault(); var c = {}; L.items(S()).forEach(function (i) { c[i.id] = { store: f.elements['st_' + i.id].value.trim() || 0, dirty: f.elements['dr_' + i.id].value.trim() || 0 }; });
+          var r = L.applyCount(S(), c, { id: H.uid(), at: H.nowISO(), date: H.today() });
+          if (r.errors) return ($('#lcnerr').innerHTML = errBox(r.errors));
+          done(r.changes.length ? 'Count saved — ' + r.changes.length + ' item' + (r.changes.length > 1 ? 's' : '') + ' corrected' : 'Count saved — everything matched', '#/laundry');
+        };
+      }
+    };
+  };
+
   function readCounts(f, prefix) { var o = {}; L.items(S()).forEach(function (i) { var el = f.elements[prefix + i.id]; if (el) o[i.id] = el.value.trim(); }); return o; }
 
   routes.laundrysend = function () {
-    var s = S(), pre = {}; L.items(s).forEach(function (i) { var d = L.dirty(s, i.id); if (d) pre[i.id] = d; });
-    var html = '<form id="lsf" novalidate><div class="card"><h3>Send to laundry</h3>' +
-      '<div class="two">' + field('Laundry / dhobi', '<input name="vendor" value="' + esc(s.laundryVendor || '') + '" placeholder="Name">') + field('Date sent', '<input name="date" type="date" value="' + H.today() + '">') + '</div>' +
-      '<p class="small">Filled with the dirty pile. Change to the pieces you actually hand over — count them in front of the laundry person.</p>' +
-      countInputs('c_', pre, function (i) { return ' (dirty ' + L.dirty(s, i.id) + (Number(i.rate) > 0 ? ' · ₹' + i.rate + '/pc' : ' · rate not set') + ')'; }) +
-      field('Note', '<input name="note" placeholder="e.g. slip no. 145">') + '<div id="lserr"></div>' +
-      '<button class="btn primary big" type="submit">Save batch</button></div></form>';
+    upgrade();
+    var s = S(), its = L.items(s);
+    var html = '<form id="lsf" novalidate><div class="card"><h3>Give to laundry</h3>' +
+      '<p class="small">Count each item in front of the laundry person. Numbers start with the dirty pile — use − / + to match what you hand over.</p>' +
+      its.map(function (i) { var d = L.dirty(s, i.id); return itemRow(i.name, 'dirty pile ' + d, stepper('c_' + i.id, d)); }).join('') +
+      '<div id="lsextra"></div>' + slipPicker() +
+      '<details><summary class="small">Date, laundry name, note</summary><div class="two">' + field('Laundry / dhobi', '<input name="vendor" value="' + esc(s.laundryVendor || '') + '" placeholder="Name">') + field('Date given', '<input name="date" type="date" value="' + H.today() + '">') + '</div>' +
+      field('Note', '<input name="note" placeholder="e.g. slip no. 145">') + '</details>' +
+      '<div id="lserr"></div><button class="btn primary big" type="submit">Save</button></div></form>';
     return {
-      title: 'Send to laundry', back: '#/laundry', tab: 'calendar', html: html, after: function () {
-        $('#lsf').onsubmit = function (ev) {
-          ev.preventDefault(); var f = this;
-          var r = L.createBatch(S(), { vendor: f.elements.vendor.value, date: f.elements.date.value, note: f.elements.note.value, items: readCounts(f, 'c_') }, { id: H.uid(), at: H.nowISO() });
+      title: 'Give to laundry', back: '#/laundry', tab: 'calendar', html: html, after: function () {
+        var f = $('#lsf'), slip = null; wireSteppers(f); wireSlip(f, function (x) { slip = x; });
+        function extra() {
+          var v = L.validateSend(S(), { date: H.today(), items: readCounts(f, 'c_') }), ks = Object.keys(v.extra || {});
+          $('#lsextra').innerHTML = ks.length ? '<p class="lextra">' + esc(ks.map(function (k) { return v.extra[k] + ' ' + itemName(k).toLowerCase(); }).join(', ')) + ' more than the dirty pile — fine if they were changed during a stay.</p>' : '';
+        }
+        f.addEventListener('input', extra); extra();
+        f.onsubmit = function (ev) {
+          ev.preventDefault();
+          var r = L.createBatch(S(), { vendor: f.elements.vendor.value, date: f.elements.date.value, note: f.elements.note.value, items: readCounts(f, 'c_'), slip: slip }, { id: H.uid(), at: H.nowISO() });
           if (r.errors) return ($('#lserr').innerHTML = errBox(r.errors));
-          done(r.batch.no + ' saved: ' + pcs(L.batchPieces(r.batch, function (k) { return r.batch.items[k]; })) + ' sent', '#/laundrybatch/' + r.batch.id);
+          done('Saved: ' + pcs(L.batchPieces(r.batch, function (k) { return r.batch.items[k]; })) + ' given to laundry (' + r.batch.no + ')', '#/laundry');
         };
       }
     };
@@ -84,16 +183,18 @@
     var ids = L.batchItemIds(b), miss = L.missingRates(b);
     var html = '<div class="card hero"><div class="lvrow"><b class="name">' + esc(b.no) + '</b>' + badge(b) + '</div><div class="bk-mid">' + esc(b.vendor || 'Laundry') + ' · sent ' + H.fmtDate(b.sentDate) + (b.closed ? ' · closed ' + H.fmtDate(b.closedDate) : '') + '</div>' + (b.note ? '<div class="bk-mid">' + esc(b.note) + '</div>' : '') +
       (b.cancelled ? '<div class="flag fl-overdue">Cancelled' + (b.cancelReason ? ': ' + esc(b.cancelReason) : '') + '</div>' : '') + '</div>' +
-      '<div class="actions">' + (L.batchOpen(b) ? '<a class="btn primary" href="#/laundryrecv/' + esc(b.id) + '">Receive back</a>' : '') +
+      '<div class="actions">' + (L.batchOpen(b) ? '<a class="btn primary" href="#/laundryrecv/' + esc(b.id) + '">Got back</a>' : '') +
       (L.batchDone(b) ? '<a class="btn' + (b.bill == null || L.due(b) > 0 ? ' primary' : '') + '" href="#/laundrypay/' + esc(b.id) + '">' + (b.bill == null ? 'Enter bill' : L.due(b) > 0 ? 'Pay ' + inr(L.due(b)) : 'Bill & payments') + '</a>' : '') +
       (!b.cancelled && !(b.receipts || []).length && L.paid(b) === 0 ? '<button class="btn danger" id="lbcancel">Cancel batch</button>' : '') + '</div>' +
       '<div class="card"><h3>Pieces</h3><table class="tbl"><tr><th>Item</th><th>Sent</th><th>Back OK</th><th>Damaged</th><th>' + (b.closed ? 'Lost' : 'Still out') + '</th></tr>' + ids.map(function (k) {
         var r = L.received(b, k); return '<tr><td>' + esc(itemName(k)) + '</td><td>' + b.items[k] + '</td><td>' + r.ok + '</td><td>' + (r.dmg ? '<span class="due">' + r.dmg + '</span>' : 0) + '</td><td>' + (b.closed ? (L.lostOnClose(b, k) ? '<span class="due">' + L.lostOnClose(b, k) + '</span>' : 0) : L.outstanding(b, k)) + '</td></tr>';
       }).join('') + '</table>' + (miss.length ? '<p class="small">No rate was set for ' + esc(miss.map(itemName).join(', ')) + ' when this batch was sent: enter the bill as per the laundry slip.</p>' : '') + '</div>' +
       ((b.receipts || []).length ? '<div class="card"><h3>Received</h3>' + b.receipts.map(function (r) { return '<p><b>' + H.fmtDate(r.date) + '</b> · ' + esc(Object.keys(r.items).map(function (k) { var x = r.items[k]; return itemName(k) + ' ' + x.ok + (x.dmg ? ' (+' + x.dmg + ' damaged)' : ''); }).join(', ')) + '</p>'; }).join('') + '</div>' : '') +
-      (b.bill != null ? '<div class="card"><h3>Bill</h3>' + row('Bill', inr(b.bill), 'strong') + row('Paid', inr(L.paid(b))) + row('Still to pay', inr(L.due(b)), L.due(b) > 0 ? 'strong' : 'muted') + '</div>' : '');
+      (b.bill != null ? '<div class="card"><h3>Bill</h3>' + row('Bill', inr(b.bill), 'strong') + row('Paid', inr(L.paid(b))) + row('Still to pay', inr(L.due(b)), L.due(b) > 0 ? 'strong' : 'muted') + '</div>' : '') +
+      slipThumbs([b.slip].concat((b.receipts || []).map(function (r) { return r.slip; })));
     return {
       title: 'Laundry batch', back: '#/laundry', tab: 'calendar', html: html, after: function () {
+        drawSlips();
         var c = $('#lbcancel'); if (c) c.onclick = function () {
           var why = prompt('Cancel ' + b.no + '? It stays in the list, crossed out, and the pieces go back on the dirty pile. Reason (optional):'); if (why === null) return;
           var r = L.cancelBatch(S(), b, why.trim(), H.nowISO()); if (r.errors) return bad(r.errors[0]); done(b.no + ' cancelled');
@@ -103,17 +204,21 @@
   };
 
   routes.laundryrecv = function (id) {
-    var s = S(), b = batch(id); if (!b || !L.batchOpen(b)) return { title: 'Receive', back: '#/laundry', html: empty('This batch is not at the laundry.') };
+    var s = S(), b = batch(id); if (!b || !L.batchOpen(b)) return { title: 'Got back', back: '#/laundry', html: empty('This trip is not at the laundry.') };
     var ids = L.batchItemIds(b).filter(function (k) { return L.outstanding(b, k) > 0; });
-    var html = '<form id="lrf" novalidate><div class="card"><h3>' + esc(b.no) + ' · receive back</h3>' + field('Date received', '<input name="date" type="date" value="' + H.today() + '">') +
-      '<p class="small">Count what came back. Leave a piece out if it is still at the laundry.</p>' +
-      ids.map(function (k) { var o = L.outstanding(b, k); return '<div class="two">' + field(itemName(k) + ' · back OK (of ' + o + ')', '<input name="ok_' + k + '" type="number" inputmode="numeric" min="0" max="' + o + '" step="1" value="' + o + '">') + field('Damaged / stained', '<input name="dm_' + k + '" type="number" inputmode="numeric" min="0" step="1" value="">') + '</div>'; }).join('') +
-      '<label class="chk"><input type="checkbox" name="close"> Nothing more is coming — close this batch (pieces still out are marked lost)</label>' +
-      '<div id="lrbill">' + field('Bill amount ₹ (as per laundry slip)', '<input name="bill" type="number" inputmode="decimal" min="0" step="any" value="">', '', 'Shown when the batch is complete. Suggested: pieces back OK × rate.') + '</div>' +
+    var html = '<form id="lrf" novalidate><div class="card"><h3>Got back · ' + esc(b.no) + '</h3><p class="small">Given ' + H.fmtDate(b.sentDate) + '. Numbers start at what was given — use − if something did not come back yet.</p>' +
+      ids.map(function (k) { var o = L.outstanding(b, k); return itemRow(itemName(k), 'given ' + o, stepper('ok_' + k, o, o)); }).join('') +
+      '<label class="chk"><input type="checkbox" id="lrdmg"> Something came back damaged / torn / stained</label>' +
+      '<div id="lrdmgbox" style="display:none">' + ids.map(function (k) { return itemRow(itemName(k), 'damaged', stepper('dm_' + k, 0)); }).join('') + '</div>' +
+      slipPicker() +
+      '<details><summary class="small">Date and more</summary>' + field('Date received', '<input name="date" type="date" value="' + H.today() + '">') +
+      '<label class="chk"><input type="checkbox" name="close"> Nothing more is coming from this trip (missing pieces are marked lost)</label></details>' +
+      '<div id="lrbill">' + field('Bill ₹ (as per laundry slip)', '<input name="bill" type="number" inputmode="decimal" min="0" step="any" value="">', '', 'Filled as pieces back × rate. Change it if the slip says different.') + '</div>' +
       '<div id="lrerr"></div><button class="btn primary big" type="submit">Save</button></div></form>';
     return {
-      title: 'Receive laundry', back: '#/laundrybatch/' + b.id, tab: 'calendar', html: html, after: function () {
-        var f = $('#lrf');
+      title: 'Got back', back: '#/laundry', tab: 'calendar', html: html, after: function () {
+        var f = $('#lrf'), slip = null; wireSteppers(f); wireSlip(f, function (x) { slip = x; });
+        $('#lrdmg').onchange = function () { $('#lrdmgbox').style.display = this.checked ? '' : 'none'; if (!this.checked) ids.forEach(function (k) { f.elements['dm_' + k].value = 0; }); upd(); };
         function rec() { var it = {}; ids.forEach(function (k) { it[k] = { ok: f.elements['ok_' + k].value.trim() || 0, dmg: f.elements['dm_' + k].value.trim() || 0 }; }); return it; }
         function complete() {
           var it = rec(); if (f.elements.close.checked) return true;
@@ -125,13 +230,13 @@
         }
         function upd() { var c = complete(); $('#lrbill').style.display = c ? '' : 'none'; if (c && !f.elements.bill._edited) f.elements.bill.value = suggest() || ''; }
         f.elements.bill.oninput = function () { f.elements.bill._edited = true; };
-        f.oninput = function (e) { if (e.target.name !== 'bill') upd(); }; f.elements.close.onchange = upd; upd();
+        f.addEventListener('input', function (e) { if (e.target.name !== 'bill') upd(); }); f.elements.close.onchange = upd; upd();
         f.onsubmit = function (ev) {
           ev.preventDefault();
           if (f.elements.close.checked && !confirm('Close ' + b.no + '? Pieces not entered are marked lost and taken off your stock.')) return;
-          var r = L.receive(S(), b, { date: f.elements.date.value, items: rec(), close: f.elements.close.checked, bill: complete() ? f.elements.bill.value.trim() : '' }, { id: H.uid(), at: H.nowISO() });
+          var r = L.receive(S(), b, { date: f.elements.date.value, items: rec(), close: f.elements.close.checked, bill: complete() ? f.elements.bill.value.trim() : '', slip: slip }, { id: H.uid(), at: H.nowISO() });
           if (r.errors) return ($('#lrerr').innerHTML = errBox(r.errors));
-          done(L.batchOpen(b) ? 'Saved — some pieces still at the laundry' : (b.bill == null ? 'Batch complete — enter the bill' : 'Batch complete · bill ' + inr(b.bill)), '#/laundrybatch/' + b.id);
+          done(L.batchOpen(b) ? 'Saved — some pieces still at the laundry' : (b.bill == null ? 'All back — enter the bill' : 'All back · bill ' + inr(b.bill)), L.batchDone(b) && L.due(b) > 0 ? '#/laundrypay/' + b.id : '#/laundry');
         };
       }
     };
@@ -183,14 +288,15 @@
     var s = S();
     var html = '<form id="lcf" novalidate><div class="card"><h3>Dirty linen</h3><p class="small">Check-out adds the room’s linen by itself. Use this for linen changed during a stay, kitchen or staff linen, or to correct the pile after counting.</p>' +
       '<label class="chk"><input type="radio" name="mode" value="add" checked> Add to the dirty pile</label><label class="chk"><input type="radio" name="mode" value="set"> Set the exact dirty count (after counting)</label>' +
-      countInputs('d_', {}, function (i) { return ' (now ' + L.dirty(s, i.id) + ')'; }) + '<div id="lcerr"></div><button class="btn primary big" type="submit">Save</button></div></form>';
+      L.items(s).map(function (i) { return itemRow(i.name, 'now ' + L.dirty(s, i.id), stepper('d_' + i.id, '')); }).join('') + '<div id="lcerr"></div><button class="btn primary big" type="submit">Save</button></div></form>';
     return {
       title: 'Dirty linen', back: '#/laundry', tab: 'calendar', html: html, after: function () {
+        wireSteppers($('#lcf'));
         $('#lcf').onsubmit = function (ev) {
           ev.preventDefault(); var f = this, mode = f.elements.mode.value, c = readCounts(f, 'd_'), err = [], ch = 0, at = H.nowISO();
           Object.keys(c).forEach(function (k) { if (c[k] !== '' && (!(Number(c[k]) >= 0) || Math.floor(Number(c[k])) !== Number(c[k]))) err.push(itemName(k) + ': whole number'); });
           if (err.length) return ($('#lcerr').innerHTML = errBox(err));
-          Object.keys(c).forEach(function (k) { if (c[k] === '') return; var q = Number(c[k]); ch += Math.abs(L.changeDirty(S(), k, mode === 'set' ? q - L.dirty(S(), k) : q, mode === 'set' ? 'Counted' : 'Added by hand', at)); });
+          Object.keys(c).forEach(function (k) { if (c[k] === '' || (mode === 'add' && Number(c[k]) === 0)) return; var q = Number(c[k]); ch += Math.abs(L.changeDirty(S(), k, mode === 'set' ? q - L.dirty(S(), k) : q, mode === 'set' ? 'Counted' : 'Added by hand', at)); });
           if (!ch) return ($('#lcerr').innerHTML = errBox(['Nothing changed.']));
           done('Dirty pile updated', '#/laundry');
         };
@@ -229,8 +335,8 @@
     var html = '<form id="lsu" novalidate><div class="card"><h3>Linen items & laundry rate</h3><p class="small">Rate = what the laundry charges per piece. Leave blank if you do not know yet; the bill can always be typed in.</p>' +
       all.map(function (i, x) { return '<div class="two" data-it="' + x + '"><input type="hidden" name="id' + x + '" value="' + esc(i.id) + '">' + field('Item', '<input name="nm' + x + '" value="' + esc(i.name) + '">') + field('₹ per piece', '<input name="rt' + x + '" type="number" inputmode="decimal" min="0" step="any" value="' + esc(i.rate) + '">') + '<label class="chk"><input type="checkbox" name="ac' + x + '"' + (i.active !== false ? ' checked' : '') + '> In use</label></div>'; }).join('') +
       '<div class="two">' + field('New item', '<input name="nmN" placeholder="e.g. Kitchen napkin">') + field('₹ per piece', '<input name="rtN" type="number" inputmode="decimal" min="0" step="any">') + '</div></div>' +
-      '<div class="card"><h3>Linen per room</h3><p class="small">What one made-up room uses. Check-out puts this on the dirty pile.</p>' + (rooms.length ? '<div style="overflow-x:auto"><table class="tbl"><tr><th>Room</th>' + all.map(function (i) { return '<th>' + esc(i.name) + '</th>'; }).join('') + '</tr>' + rooms.map(function (r) {
-        return '<tr><td>' + esc(r.name) + '</td>' + all.map(function (i, x) { return '<td><input name="p_' + esc(r.id) + '_' + x + '" type="number" inputmode="numeric" min="0" step="1" style="width:56px" value="' + esc(i.id ? (s.linenPar[r.id] || {})[i.id] || '' : '') + '"></td>'; }).join('') + '</tr>';
+      '<div class="card"><h3>Linen per room</h3><p class="small">What one made-up room uses. Check-out puts this on the dirty pile. Single items: one per single bed (Deluxe 1, King 1, Family 2) — change if a bed uses more.</p>' + (rooms.length ? '<div style="overflow-x:auto"><table class="tbl"><tr><th>Room</th>' + all.map(function (i) { return '<th>' + esc(i.name) + '</th>'; }).join('') + '</tr>' + rooms.map(function (r) {
+        return '<tr><td>' + esc(r.name) + '</td>' + all.map(function (i, x) { var v = i.id ? (s.linenPar[r.id] || {})[i.id] || '' : (L.SINGLE_ITEMS.indexOf(i.name) >= 0 ? L.singleBeds(r.name) || '' : ''); return '<td><input name="p_' + esc(r.id) + '_' + x + '" type="number" inputmode="numeric" min="0" step="1" style="width:56px" value="' + esc(v) + '"></td>'; }).join('') + '</tr>';
       }).join('') + '</table></div>' : '<p class="small">Add rooms in Settings first.</p>') + '</div>' +
       '<div class="card">' + field('Alert when a batch is out for (days)', '<input name="days" type="number" inputmode="numeric" min="1" step="1" value="' + esc(s.laundryAlertDays) + '">') + '</div>' +
       '<div id="lsuerr"></div><button class="btn primary big" type="submit">Save setup</button></form>';
@@ -251,7 +357,7 @@
           var keep = {}; st.linenItems.forEach(function (i) { keep[i.id] = i; });
           st.linenItems = list.map(function (i) { var o = keep[i.id] || {}; o.id = i.id; o.name = i.name; o.rate = i.rate; o.active = i.active; return o; });
           rooms.forEach(function (r) { var m = st.linenPar[r.id] = st.linenPar[r.id] || {}; list.forEach(function (i) { if (i.x < 0) return; var el = f.elements['p_' + r.id + '_' + i.x]; if (!el) return; var q = Math.floor(Number(el.value)); if (q > 0) m[i.id] = q; else delete m[i.id]; }); });
-          st.laundryAlertDays = days;
+          st.laundryAlertDays = days; st.linenV231 = true;
           done('Linen setup saved', '#/laundry');
         };
       }
@@ -260,6 +366,7 @@
 
   window.AHLaundry = {
     hkCard: hkCard,
+    roomReady: function (roomId) { return L.roomReady(S(), roomId); },
     onCheckout: function (roomIds, b) { return L.onCheckout(S(), roomIds, 'Check-out ' + ((b && (b.no || b.guestName)) || ''), H.nowISO()); },
     alerts: function () { return L.alerts(S(), H.today()); }
   };
