@@ -48,7 +48,8 @@
       paidLeave: r2(x.paidLeave), leavePeriod: x.leavePeriod === 'month' ? 'month' : x.leavePeriod === 'accrual' ? 'accrual' : 'year',
       salary: r2(x.salary), note: String(x.note || '').trim(),
       weekOff: (wo >= 0 && wo <= 6 && wo === Math.round(wo)) ? wo : -1,
-      probationMonths: (pm >= 0 && pm <= 12) ? pm : 0
+      probationMonths: (pm >= 0 && pm <= 12) ? pm : 0,
+      propertyId: String(x.propertyId || ''), propAuto: x.propAuto === true /* 2.4.0: one property per staff member */
     };
   }
   function validateStaff(x) {

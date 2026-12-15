@@ -27,6 +27,13 @@
   function periodName(st, p) { return st.leavePeriod === 'month' ? H.fmtMonth(p) : 'FY ' + p; }
   function rangeText(l) { return l.half ? H.fmtDate(l.from) + ' · half day' : l.from === l.to ? H.fmtDate(l.from) : H.fmtShort(l.from) + ' → ' + H.fmtDate(l.to); }
   var D = L.fmtDays, calMonth = '', pageMonth = {};
+  /* 2.4.0: each staff member works at one property; lists follow the property switch at the top. */
+  var PR = window.AHPropRules;
+  function multi() { return !!(PR && H.props && H.props().length > 1); }
+  function pidOf(st) { return PR ? PR.staffPid(S(), st) : ''; }
+  function cur() { return H.curProp ? H.curProp() : ''; }
+  function inCur(st) { return !cur() || pidOf(st) === cur(); }
+  function pname(id) { return PR ? PR.label(S(), id) : ''; }
 
   /* small styles for the leave colours (theme colours, work in dark mode: green = paid, gold = half day, red = unpaid) */
   if (!document.getElementById('lv-css')) {
@@ -40,17 +47,22 @@
 
   /* ---------- Staff list ---------- */
   routes.staff = function () {
-    var t = H.today(), ym = t.slice(0, 7), all = staffList(), act = all.filter(function (x) { return x.active; }), old = all.filter(function (x) { return !x.active; });
+    var t = H.today(), ym = t.slice(0, 7), all = staffList().filter(inCur), act = all.filter(function (x) { return x.active; }), old = all.filter(function (x) { return !x.active; });
     var off = L.onDate(act, leaves(), t), offN = Object.keys(off).length;
     var unpaidM = 0, cutM = 0;
-    var cards = act.map(function (st) {
+    var cardOf = function (st) {
       var b = L.balance(st, leaves(), L.periodOf(st, t), ym), m = L.monthSummary(st, leaves(), ym), pe = L.probationEnd(st);
       unpaidM += m.unpaid; cutM += m.deduction;
       return '<a class="card bk" href="#/staffp/' + st.id + '"><div class="bk-top"><b>' + esc(st.name) + '</b>' + (off[st.id] ? '<span class="st lv-' + (off[st.id].unpaid ? 'u' : 'p') + '">On leave today</span>' : '') + '</div>' +
         '<div class="bk-mid">' + esc(st.role || 'Staff') + (st.salary ? ' · salary ' + inr(st.salary) : '') + (st.leavePeriod === 'accrual' ? ' · ' + D(st.paidLeave) + '/year' : '') + '</div>' +
         '<div class="bk-bot"><span>Paid left <b>' + D(b.paidLeft) + '</b></span><span>Used ' + D(b.paidUsed) + '</span><span class="' + (m.unpaid ? 'due' : '') + '">Unpaid ' + H.fmtMonth(ym).slice(0, 3) + ' <b>' + D(m.unpaid) + '</b>' + '</span></div>' +
-        (pe && t < pe ? '<div class="flag">On probation till ' + H.fmtDate(pe) + ' — no paid leave, leave is unpaid</div>' : b.paidLeft === 0 && st.paidLeave > 0 ? '<div class="flag fl-overdue">Paid leave used up — further leave is unpaid</div>' : '') + '</a>';
-    }).join('');
+        (pe && t < pe ? '<div class="flag">On probation till ' + H.fmtDate(pe) + ' — no paid leave, leave is unpaid</div>' : b.paidLeft === 0 && st.paidLeave > 0 ? '<div class="flag fl-overdue">Paid leave used up — further leave is unpaid</div>' : '') +
+        (multi() && st.propAuto ? '<div class="flag">Put under ' + esc(pname(pidOf(st))) + ' by the update — tap Edit to confirm the property</div>' : '') + '</a>';
+    };
+    var cards = multi() && !cur() ? H.props().map(function (p) {
+      var mine = act.filter(function (st) { return pidOf(st) === p.id; });
+      return '<h2>' + esc(p.short || p.name) + ' <small>' + mine.length + ' staff</small></h2>' + (mine.length ? mine.map(cardOf).join('') : '<p class="small">No staff here yet.</p>');
+    }).join('') : act.map(cardOf).join('');
     var html = '<div class="actions"><a class="btn primary" href="#/staffedit/new">+ Add staff</a><a class="btn" href="#/staffcal">Leave calendar</a><a class="btn" href="#/salary">Salary</a></div>' +
       (act.length ? '<div class="tiles">' + tile('On leave today', String(offN), offN ? Object.keys(off).map(function (id) { return esc(staffById(id).name); }).join(', ') : 'Everyone in') +
         tile('Unpaid days · ' + H.fmtMonth(ym), D(unpaidM), cutM ? 'Salary cut ' + inr(cutM) : '') + '</div>' + cards
@@ -62,11 +74,12 @@
 
   /* ---------- Add / edit staff ---------- */
   routes.staffedit = function (id) {
-    var isNew = !id || id === 'new', raw = isNew ? { paidLeave: 30, leavePeriod: 'accrual', probationMonths: 3, weekOff: -1, active: true } : S().staff.filter(function (x) { return x.id === id; })[0];
+    var isNew = !id || id === 'new', raw = isNew ? { paidLeave: 30, leavePeriod: 'accrual', probationMonths: 3, weekOff: -1, active: true, propertyId: cur() || (PR ? PR.mainPid(S()) : '') } : S().staff.filter(function (x) { return x.id === id; })[0];
     if (!raw) return { title: 'Not found', back: '#/staff', html: empty('Staff member not found.') };
     var st = isNew ? raw : L.cleanStaff(raw), hasLeave = !isNew && leaves().some(function (l) { return l.staffId === id; });
     var html = '<form id="sf" class="card" novalidate><h3>' + (isNew ? 'Add staff' : 'Edit ' + esc(st.name)) + '</h3>' +
       field('Name', '<input name="name" value="' + esc(st.name || '') + '" autocomplete="off">') +
+      (multi() ? field('Works at', '<select name="propertyId">' + options(H.props().map(function (p) { return { id: p.id, name: p.short || p.name }; }), isNew ? raw.propertyId : pidOf(st)) + '</select>', '', st.propAuto ? 'Set by the update — check and save' : 'One property per person') : '') +
       '<div class="two">' + field('Work', '<input name="role" value="' + esc(st.role || '') + '" placeholder="e.g. Housekeeping, Cook">') +
       field('Mobile', '<input name="phone" type="tel" inputmode="tel" value="' + esc(st.phone || '') + '">') + '</div>' +
       '<div class="two">' + field('Paid leave days', '<input name="paidLeave" type="number" inputmode="decimal" min="0" step="0.5" value="' + esc(st.paidLeave === '' ? '' : st.paidLeave) + '">', '', '30 a year = 2.5 earned each month') +
@@ -85,7 +98,9 @@
       title: isNew ? 'Add staff' : 'Edit staff', tab: 'more', back: isNew ? '#/staff' : '#/staffp/' + id, html: html, after: function () {
         $('#sf').onsubmit = function (ev) {
           ev.preventDefault();
-          var f = this.elements, x = { name: f.name.value, role: f.role.value, phone: f.phone.value, paidLeave: f.paidLeave.value, leavePeriod: f.leavePeriod.value, salary: f.salary.value, joinDate: f.joinDate.value, probationMonths: f.probationMonths.value, weekOff: f.weekOff.value, note: f.note.value, active: isNew ? true : f.active.checked };
+          var f = this.elements, x = { name: f.name.value, role: f.role.value, phone: f.phone.value, paidLeave: f.paidLeave.value, leavePeriod: f.leavePeriod.value, salary: f.salary.value, joinDate: f.joinDate.value, probationMonths: f.probationMonths.value, weekOff: f.weekOff.value, note: f.note.value, active: isNew ? true : f.active.checked,
+            propertyId: f.propertyId ? f.propertyId.value : (raw.propertyId || (PR ? PR.mainPid(S()) : '')) };
+          if (multi() && !(PR && PR.valid(S(), x.propertyId))) { $('#serr').innerHTML = '<div class="warn">Pick the property this person works at.</div>'; return; }
           var e = L.validateStaff(x);
           if (!e.joinDate && x.joinDate && !isNew) {
             var early = leaves().filter(function (l) { return l.staffId === id && !l.cancelled && l.from < x.joinDate; })[0];
@@ -115,7 +130,7 @@
     var mine = leaves().filter(function (l) { return l.staffId === id; }).filter(function (l) { return L.fyOf(l.from) === fy || L.fyOf(l.half ? l.from : l.to) === fy; })
       .sort(function (a, c) { return a.from < c.from ? 1 : -1; });
     var rows = L.fyMonths(fy).map(function (mm) { var x = L.monthSummary(st, leaves(), mm); return x.taken ? '<tr><td>' + H.fmtMonth(mm) + '</td><td>' + D(x.paid) + '</td><td>' + D(x.unpaid) + '</td><td>' + (st.salary ? inr(x.deduction) : '—') + '</td></tr>' : ''; }).join('');
-    var html = '<div class="card"><h3>' + esc(st.name) + '</h3><p class="small">' + esc(st.role || 'Staff') + (st.phone ? ' · ' + esc(st.phone) : '') + (st.joinDate ? ' · joined ' + H.fmtDate(st.joinDate) : '') + (st.active ? '' : ' · <b>not working here now</b>') +
+    var html = '<div class="card"><h3>' + esc(st.name) + '</h3><p class="small">' + esc(st.role || 'Staff') + (st.phone ? ' · ' + esc(st.phone) : '') + (st.joinDate ? ' · joined ' + H.fmtDate(st.joinDate) : '') + (st.active ? '' : ' · <b>not working here now</b>') + (multi() ? ' · works at <b>' + esc(pname(pidOf(st))) + '</b>' : '') +
       '<br>' + leaveText(st) + (st.salary ? ' · salary ' + inr(st.salary) + '/month' : '') + '</p>' +
       '<div class="actions">' + (st.active ? '<a class="btn primary" href="#/leave/' + id + '">+ Add leave</a>' : '') + '<a class="btn" href="#/staffedit/' + id + '">Edit</a></div></div>' +
       '<label class="fld"><span>Month</span><input type="month" id="spm" value="' + ym + '"></label>' +
@@ -203,7 +218,7 @@
   /* ---------- Month leave calendar ---------- */
   routes.staffcal = function () {
     calMonth = calMonth || H.today().slice(0, 7);
-    var t = H.today(), dim = L.daysInMonth(calMonth), act = staffList().filter(function (x) { return x.active || leaves().some(function (l) { return l.staffId === x.id && !l.cancelled && l.from.slice(0, 7) <= calMonth && (l.half ? l.from : l.to).slice(0, 7) >= calMonth; }); });
+    var t = H.today(), dim = L.daysInMonth(calMonth), act = staffList().filter(inCur).filter(function (x) { return x.active || leaves().some(function (l) { return l.staffId === x.id && !l.cancelled && l.from.slice(0, 7) <= calMonth && (l.half ? l.from : l.to).slice(0, 7) >= calMonth; }); });
     var head = '<tr><th class="rn">Staff</th>';
     for (var d = 1; d <= dim; d++) { var ds = calMonth + '-' + String(d).padStart(2, '0'); head += '<th class="' + (ds === t ? 'tday' : '') + '">' + d + '</th>'; }
     head += '<th>Unpaid</th></tr>';
@@ -265,6 +280,7 @@
   function addExpense(rec, amount, note, ref, reversal) {
     var now = H.nowISO(), e = { id: H.uid(), amount: amount, date: reversal ? H.today() : rec.date, category: 'Staff salary', method: rec.method, note: note, salaryRef: ref, createdAt: now, updatedAt: now };
     if (reversal) e.reversal = true;
+    if (PR && rec.staffId) e.propertyId = pidOf(staffById(rec.staffId) || {}); /* 2.4.0: salary counts under the person's property */
     H.expenses().push(e); return e.id;
   }
   function wireCancels() {
@@ -293,13 +309,15 @@
   routes.salary = function (arg) {
     if (arg && /^\d{4}-\d{2}$/.test(arg)) salMonth = arg;
     salMonth = salMonth || H.today().slice(0, 7);
-    var ym = salMonth, all = staffList().filter(function (st) {
+    var ym = salMonth, all = staffList().filter(inCur).filter(function (st) {
       return st.active || pays().some(function (p) { return p.staffId === st.id && p.month === ym && !p.cancelled; }) || (st.salary && sal(st, ym).due > 0);
     }), tot = { net: 0, paid: 0, due: 0, cut: 0 };
-    all.forEach(function (st) { if (!st.salary) return; var r = sal(st, ym); tot.net += r.net; tot.paid += r.paid; tot.due += Math.max(0, r.due); tot.cut += r.cut; });
+    var byP = {};
+    all.forEach(function (st) { if (!st.salary) return; var r = sal(st, ym); tot.net += r.net; tot.paid += r.paid; tot.due += Math.max(0, r.due); tot.cut += r.cut; byP[pidOf(st)] = (byP[pidOf(st)] || 0) + r.net; });
+    var split = multi() && !cur() ? '<p class="small">Net salary by property: ' + H.props().map(function (p) { return esc(p.short || p.name) + ' <b>' + inr(byP[p.id] || 0) + '</b>'; }).join(' · ') + '</p>' : '';
     var html = monthBar(ym, 'spm2', 'snm') +
       (all.length ? '<div class="tiles">' + tile('Net salary · ' + H.fmtMonth(ym), inr(tot.net), tot.cut ? 'after leave cuts ' + inr(tot.cut) : 'no leave cuts') + tile('Paid', inr(tot.paid), '') + tile('Still to pay', inr(tot.due), '', tot.due ? 'bad' : '') + '</div>' +
-        all.map(function (st) { return salCard(st, ym, true); }).join('') +
+        split + all.map(function (st) { return salCard(st, ym, true); }).join('') +
         '<p class="small">Salary = monthly salary ÷ days in the month × days worked, less unpaid leave and advances. Each payment and advance is also added to Expenses as “Staff salary”.</p>'
         : empty('No staff added yet.', '<a class="btn" href="#/staffedit/new">Add staff</a>'));
     return {

@@ -2,7 +2,7 @@
 (function () {
   'use strict';
   var A = AH, inr = A.inr, num = A.num, r2 = A.r2;
-  var APP_VERSION = '2.3.1';
+  var APP_VERSION = '2.4.0';
 
   /* ---------- tiny helpers ---------- */
   function $(s, el) { return (el || document).querySelector(s); }
@@ -137,7 +137,7 @@
       syncUrl: '', syncToken: '', autoSync: true,
       mealRates: { Breakfast: 0, Lunch: 0, Dinner: 0 }, menu: JSON.parse(JSON.stringify(A.MENU_DEFAULT)),
       services: [{ name: 'Bonfire', rate: 0 }, { name: 'Pick-up / drop', rate: 0 }, { name: 'Sightseeing', rate: 0 }],
-      staff: [], staffLeaves: [], staffPayments: [], staffAdvances: [],
+      staff: [], staffLeaves: [], staffPayments: [], staffAdvances: [], properties: [],
       tokenAmount: 500, upiId: '', autoReviewEmail: false, customFields: [], couponPrefix: 'ATH', bookingPrefix: 'ATH', keepPhotosDays: 30, uploadDocs: true, repeatStays: 3, premiumOne: 10000, premiumThree: 15000,
       reviewLinks: {
         google: 'https://share.google/sGf4Yhq7SHDDbqd9y',
@@ -202,6 +202,8 @@
         });
         moved++;
       }
+      /* 2.4.0: properties. Seeds Ranipokhri (+ Jolly Grant when a villa room exists) once; links rooms and staff. */
+      if (window.AHPropRules && AHPropRules.ensure(data.settings, nowISO())) moved++;
       if (!data.meta.v16) { data.meta.v16 = nowISO(); data.settings.autoReviewEmail = false; data.settings.customFields = data.settings.customFields || []; moved++; }
       data.deleted = data.deleted || {};
       trackInit();
@@ -247,6 +249,33 @@
 
   /* ---------- lookups ---------- */
   var S = function () { return data.settings; };
+  function allData() { return data; }
+  /* ---------- 2.4.0 properties: switch (per phone) and read-only filtered view ---------- */
+  var PR = window.AHPropRules;
+  function props() { return PR ? PR.list(S()) : []; }
+  function curProp() {
+    if (!PR || props().length < 2) return '';
+    var v = ''; try { v = localStorage.getItem('ahProp') || ''; } catch (e) { v = window.__ahProp || ''; }
+    return props().some(function (p) { return p.id === v; }) ? v : '';
+  }
+  function setProp(id) { try { localStorage.setItem('ahProp', id || ''); } catch (e) { window.__ahProp = id || ''; } }
+  function view() { var p = curProp(); return p ? PR.scope(data, p) : data; }
+  function physicalRoomsV() { var p = curProp(); return physicalRooms().filter(function (r) { return !p || PR.roomPid(S(), r) === p; }); }
+  var PROP_ROUTES = ['home', 'bookings', 'today', 'future', 'pending', 'calendar', 'housekeeping', 'expenses', 'analytics', 'daily', 'monthly', 'platform', 'payouts', 'laundry', 'staff', 'salary', 'staffcal'];
+  function propBar(name) {
+    if (props().length < 2 || PROP_ROUTES.indexOf(name) < 0) return '';
+    var cur = curProp();
+    return '<div class="chips propbar noprint" id="propbar"><button class="chip' + (!cur ? ' on' : '') + '" data-prop="">All properties</button>' +
+      props().map(function (p) { return '<button class="chip' + (cur === p.id ? ' on' : '') + '" data-prop="' + esc(p.id) + '">' + esc(p.short || p.name) + '</button>'; }).join('') + '</div>';
+  }
+  function bindPropBar() { $$('#propbar [data-prop]').forEach(function (c) { c.onclick = function () { setProp(c.dataset.prop); render(); }; }); }
+  /* Home alerts that point at a booking of another property are hidden while one property is picked. */
+  function alertInView(a, v) {
+    if (v === data) return true;
+    var m = String(a.href || '').match(/^#\/(guest|edit|pay|fs|gx|formc|wholeopen)\/([^/]+)/); if (!m) return true;
+    var b = data.bookings.filter(function (x) { return x.id === m[2]; })[0];
+    return !b || v.bookings.indexOf(b) >= 0;
+  }
   /* 2.3.0: automatic room charge. Direct bookings use prices approved on the Dynamic pricing screen (pricing-logic.js);
      other sources and nights with no approved price use the rate card (season rate or tariff), as before. */
   function autoRoomTotal(roomId, ci, co, source) {
@@ -527,7 +556,7 @@
     var bk = $('#back'), lg = $('#logo');
     if (bk) bk.style.display = v.back ? 'flex' : 'none'; if (lg) lg.style.display = v.back ? 'none' : '';
     if (bk) bk.onclick = function () { if (history.length > 1) history.back(); else go(v.back); };
-    var m = $('#main'); m.innerHTML = v.html;
+    var m = $('#main'); m.innerHTML = propBar(name) + v.html; bindPropBar();
     if (scroll) { m.classList.remove('enter'); void m.offsetWidth; m.classList.add('enter'); }
     var side = $$('#tabs a.side-only').filter(function (a) { return a.getAttribute('href') === '#/' + name; })[0];
     $$('#tabs a').forEach(function (a) { a.classList.toggle('on', side ? a === side : (v.tab || name) === a.dataset.tab); });
@@ -636,7 +665,8 @@
   function icsTime(date, hour, min) { return date.replace(/-/g, '') + 'T' + pad(hour) + pad(min || 0) + '00'; }
 
   /* ---------- alerts for the dashboard ---------- */
-  function alerts() {
+  function alerts(vw) {
+    var data = vw || allData(); /* 2.4.0: Home passes the property view; backup/sync alerts read the full data */
     var t = today(), out = [];
     var cc = A.couponCandidates(data, t).filter(function (q) { return !q.couponCode; });
     if (cc.length) out.push({ cls: 'red', text: cc.length + ' direct quer' + (cc.length > 1 ? 'ies' : 'y') + ' arriving soon, not booked, rooms free — offer a coupon?', href: '#/query/' + cc[0].id });
@@ -659,23 +689,23 @@
     if (od.length) out.push({ cls: 'red', text: od.length + ' overdue balance' + (od.length > 1 ? 's' : '') + ' · ' + inr(A.sum(od, function (x) { return x.c.outstanding; })), href: '#/pending' });
     var na = A.futureBookings(data, t).filter(function (b) { return b.status === 'Confirmed' && b.checkIn <= A.addDays(t, 7) && calc(b).received <= 0; });
     if (na.length) out.push({ cls: 'amber', text: na.length + ' arrival' + (na.length > 1 ? 's' : '') + ' in the next 7 days with no advance', href: '#/future' });
-    var lb = data.meta.lastBackup;
+    var lb = allData().meta.lastBackup;
     var days = lb ? Math.floor((Date.now() - new Date(lb).getTime()) / 864e5) : null;
-    if (data.bookings.length && (days === null || days >= num(S().backupDays || 7)) && !(data.meta.lastSync && (Date.now() - new Date(data.meta.lastSync).getTime()) / 864e5 < num(S().backupDays || 7)))
+    if (allData().bookings.length && (days === null || days >= num(S().backupDays || 7)) && !(allData().meta.lastSync && (Date.now() - new Date(allData().meta.lastSync).getTime()) / 864e5 < num(S().backupDays || 7)))
       out.push({ cls: 'amber', text: lb ? 'Backup overdue — last backup ' + days + ' days ago' : 'No backup yet — export one now', href: '#/backup' });
     var xc = A.extConflicts(Object.assign({}, data, { ext: liveExt() }), t);
     if (xc.length) out.push({ cls: 'red', text: 'Possible double booking: ' + xc.length + ' stay' + (xc.length > 1 ? 's' : '') + ' in the app clash with dates blocked on ' + xc.map(function (c) { return A.otaName(c.x.p); }).filter(function (v, i, a) { return a.indexOf(v) === i; }).join(', '), href: '#/guest/' + xc[0].b.id });
-    var cfail = Object.keys(((data.ext || {}).status) || {}).filter(function (k) { return !data.ext.status[k].ok; });
+    var cfail = Object.keys(((allData().ext || {}).status) || {}).filter(function (k) { return !allData().ext.status[k].ok; });
     if (cfail.length) out.push({ cls: 'amber', text: cfail.length + ' platform calendar link' + (cfail.length > 1 ? 's' : '') + ' could not be read at the last check', href: '#/otacal' });
-    var notReady = physicalRooms().filter(function (r) { var x = roomToday(r, t); return x.arr && hkOf(r) !== 'ready'; });
+    var notReady = (vw ? physicalRoomsV() : physicalRooms()).filter(function (r) { var x = roomToday(r, t); return x.arr && hkOf(r) !== 'ready'; });
     if (notReady.length) out.push({ cls: 'red', text: notReady.length + ' room' + (notReady.length > 1 ? 's' : '') + ' not ready for today’s arrival: ' + notReady.map(function (r) { return r.name; }).join(', '), href: '#/housekeeping' });
     if (window.AHLaundry) AHLaundry.alerts().filter(function (a) { return a.cls === 'red' || a.home; }).forEach(function (a) { out.push({ cls: a.cls, text: 'Laundry: ' + a.text, href: a.href }); });
     return out;
   }
 
   /* Pipeline tiles (queries, conversion, payments). Version 2.0: tiles with nothing to show are left out. */
-  function dashboardHtml() {
-    var d = A.dashboard(data, today()), q = d.queries, b = d.bookings, p = d.payments, tiles = [];
+  function dashboardHtml(v) {
+    var d = A.dashboard(v || data, today()), q = d.queries, b = d.bookings, p = d.payments, tiles = [];
     if (q.open || q.answered) tiles.push(tile('Queries open', String(q.open), q.answered + ' answered, waiting on guest', q.open ? 'warnv' : ''));
     if (q.closedBookedThisMonth || q.closedNotBookedThisMonth) tiles.push(tile('Converted this month', q.conversionPctThisMonth + '%', q.closedBookedThisMonth + ' booked · ' + q.closedNotBookedThisMonth + ' not booked'));
     if (b.waitingCheckIn || b.checkedIn) tiles.push(tile('Waiting for check-in', String(b.waitingCheckIn), b.checkedIn + ' checked in now'));
@@ -693,11 +723,12 @@
 
   /* ---------- HOME (version 2.0 layout: today first, then money, rooms, pipeline) ---------- */
   routes.home = function () {
+    var data = view(); /* 2.4.0: read-only, filtered by the property switch */
     var t = today(), dr = A.dailyReport(data, t), mr = A.monthlyReport(data, thisMonth()), lm = A.monthlyReport(data, A.prevMonth(thisMonth()));
     var fut = A.futureBookings(data, A.addDays(t, 1)).slice(0, 5);
     var owed = A.outstandingAll(data).filter(function (x) { return x.c.outstanding > 0; }).sort(function (a, b) { return a.b.checkIn < b.b.checkIn ? -1 : 1; });
     var owedSum = A.sum(owed, function (x) { return x.c.outstanding; });
-    var al = alerts(), rooms = physicalRooms(), hc = { dirty: 0, cleaning: 0, ready: 0 }; rooms.forEach(function (r) { hc[hkOf(r)]++; });
+    var al = alerts(data === allData() ? null : data).filter(function (a) { return alertInView(a, data); }), rooms = physicalRoomsV(), hc = { dirty: 0, cleaning: 0, ready: 0 }; rooms.forEach(function (r) { hc[hkOf(r)]++; });
     var cc = closeOf(t);
     var html = '<div class="hello"><div><small>' + fmtDate(t) + '</small><h2 class="hello-h">' + greeting() + '</h2></div>' +
       '<div class="hello-act"><a class="btn primary" href="#/new">' + icon('plus') + 'Booking</a><a class="btn" href="#/qnew">' + icon('plus') + 'Query</a></div></div>' +
@@ -718,7 +749,7 @@
       '<div class="hkmini"><span class="dirty"><b>' + hc.dirty + '</b> dirty</span><span class="cleaning"><b>' + hc.cleaning + '</b> cleaning</span><span class="ready"><b>' + hc.ready + '</b> ready</span></div></a>' +
       '<a class="card linkcard" href="#/cashclose"><div class="lc-h">' + icon('wallet') + '<b>Daily cash close</b>' + icon('chev-right', 'end') + '</div>' +
       '<div class="hkmini">' + (cc ? '<span class="ready">' + icon('check') + 'Closed today' + (Math.abs(num(cc.cashDiff)) >= 0.5 ? ' · cash ' + (cc.cashDiff > 0 ? 'extra ' : 'short ') + inr(Math.abs(cc.cashDiff)) : '') + '</span>' : '<span>Not closed yet · cash in ' + inr(dr.collections.byMethod.Cash) + '</span>') + '</div></a></div>' +
-      dashboardHtml() +
+      dashboardHtml(data) +
       (dr.checkIns.length ? '<h2>Today’s check-ins <a class="more" href="#/today">All ›</a></h2>' + dr.checkIns.map(function (b) { return bookingCard(b, { phone: true }); }).join('') : '') +
       '<h2>Upcoming <a class="more" href="#/future">All ›</a></h2>' +
       (fut.length ? fut.map(function (b) { return bookingCard(b); }).join('') : empty('No upcoming bookings.')) +
@@ -1316,6 +1347,7 @@
   /* ---------- GUEST RECORDS (search all bookings) ---------- */
   var listFilter = { q: '', status: 'All', source: 'All' };
   routes.bookings = function () {
+    var data = view(); /* 2.4.0: read-only, filtered by the property switch */
     var s = S();
     var html = '<div class="searchbar"><input id="q" type="search" placeholder="Search name, phone, room, date…" value="' + esc(listFilter.q) + '"></div>' +
       '<div class="chips" id="stchips">' + ['All'].concat(A.STATUSES).map(function (x) { return '<button class="chip' + (listFilter.status === x ? ' on' : '') + '" data-v="' + esc(x) + '">' + esc(x) + '</button>'; }).join('') + '</div>' +
@@ -2331,7 +2363,8 @@
       '<div class="legend2"><span class="sw a"></span>This period (by ' + cur.series.unit + ')' + (cmp ? ' <span class="sw b"></span>Comparison' : '') + '</div></div>';
   }
   routes.analytics = function () {
-    var t = today(), s = S(), seasons = s.seasons.filter(function (x) { return A.isDate(x.from) && A.isDate(x.to); });
+    var data = view(); /* 2.4.0: read-only, filtered by the property switch */
+    var t = today(), s = data.settings, seasons = s.seasons.filter(function (x) { return A.isDate(x.from) && A.isDate(x.to); });
     if (an.preset === 'season' && !an.seasonId && seasons.length) an.seasonId = seasons[0].id || seasons[0].name;
     var range = A.periodRange(an.preset, t, { settings: s, seasonId: an.seasonId, from: an.from, to: an.to });
     var crange = range ? A.comparisonRange(range, an.compare, { from: an.cfrom, to: an.cto }) : null;
@@ -2410,6 +2443,7 @@
 
   /* ---------- TODAY ---------- */
   routes.today = function () {
+    var data = view(); /* 2.4.0: read-only, filtered by the property switch */
     var t = today(), dr = A.dailyReport(data, t);
     function sec(title, list, msg) { return '<h2>' + title + ' (' + list.length + ')</h2>' + (list.length ? list.map(function (b) { return bookingCard(b, { phone: true }); }).join('') : empty(msg)); }
     return { title: 'Today', tab: 'home', back: '#/home', html: '<div class="today-line">' + fmtDate(t) + '</div>' + sec('Arriving today', dr.checkIns, 'No arrivals today.') + sec('Departing today', dr.checkOuts, 'No departures today.') + sec('In-house tonight', dr.inHouse, 'No guests in-house tonight.') };
@@ -2418,6 +2452,7 @@
   /* ---------- FUTURE BOOKINGS ---------- */
   var futQ = '';
   routes.future = function () {
+    var data = view(); /* 2.4.0 */
     var html = '<div class="searchbar"><input id="fq" type="search" placeholder="Search guest, date, room, platform" value="' + esc(futQ) + '"></div><div id="fl"></div>';
     return {
       title: 'Future bookings', tab: 'bookings', back: '#/home', html: html, after: function () {
@@ -2434,6 +2469,7 @@
   };
 
   routes.pending = function () {
+    var data = view(); /* 2.4.0: read-only, filtered by the property switch */
     var t = today();
     var list = A.outstandingAll(data).sort(function (a, b) { return a.b.checkIn < b.b.checkIn ? -1 : 1; });
     var owed = list.filter(function (x) { return x.c.outstanding > 0; }), refunds = list.filter(function (x) { return x.c.outstanding < 0; });
@@ -2457,8 +2493,9 @@
     return '<div class="seg noprint"><a href="#/calendar" class="' + (on === 'cal' ? 'on' : '') + '">' + icon('calendar') + 'Calendar</a><a href="#/housekeeping" class="' + (on === 'hk' ? 'on' : '') + '">' + icon('broom') + 'Housekeeping</a></div>';
   }
   routes.calendar = function () {
+    var data = view(); /* 2.4.0 */
     calMonth = calMonth || thisMonth();
-    var s = S(), rooms = A.activeRooms(s), dim = A.daysInMonth(calMonth), t = today();
+    var s = data.settings, rooms = A.activeRooms(s), dim = A.daysInMonth(calMonth), t = today();
     var wd = ['S', 'M', 'T', 'W', 'T', 'F', 'S'];
     var head = '<tr><th class="rn">Room</th>';
     for (var d = 1; d <= dim; d++) {
@@ -2565,7 +2602,7 @@
     return { stay: stay, arr: arr, dep: dep };
   }
   routes.housekeeping = function () {
-    var t = today(), rooms = physicalRooms();
+    var t = today(), rooms = physicalRoomsV();
     var list = rooms.map(function (r) { var x = roomToday(r, t); x.r = r; x.st = hkOf(r); x.urgent = !!(x.arr && x.st !== 'ready'); return x; })
       .sort(function (a, b) { return (b.urgent - a.urgent) || ({ dirty: 0, cleaning: 1, ready: 2 }[a.st] - { dirty: 0, cleaning: 1, ready: 2 }[b.st]); });
     var cnt = { dirty: 0, cleaning: 0, ready: 0 }; list.forEach(function (x) { cnt[x.st]++; });
@@ -2678,6 +2715,7 @@
 
   var dailyDate = null;
   routes.daily = function () {
+    var data = view(); /* 2.4.0: read-only, filtered by the property switch */
     dailyDate = dailyDate || today();
     var r = A.dailyReport(data, dailyDate), rv = r.revenue, col = r.collections;
     var other = r2(col.byMethod.Card + col.byMethod['Bank Transfer'] + col.byMethod['Online Platform']);
@@ -2705,6 +2743,7 @@
 
   var mMonth = null;
   routes.monthly = function () {
+    var data = view(); /* 2.4.0: read-only, filtered by the property switch */
     mMonth = mMonth || thisMonth();
     var r = A.monthlyReport(data, mMonth), rv = r.revenue;
     function grpTable(g, nameFn) {
@@ -2745,6 +2784,7 @@
 
   var pFrom = null, pTo = null;
   routes.platform = function () {
+    var data = view(); /* 2.4.0: read-only, filtered by the property switch */
     pFrom = pFrom || A.monthStart(thisMonth()); pTo = pTo || A.monthEnd(thisMonth());
     var r = A.platformReport(data, pFrom, pTo), keys = Object.keys(r);
     var tot = { bookings: 0, room: 0, food: 0, commission: 0, net: 0, collected: 0, outstanding: 0, taxable: 0 };
@@ -2801,6 +2841,7 @@
 
   var poMonth = null;
   routes.payouts = function () {
+    var data = view(); /* 2.4.0: read-only, filtered by the property switch */
     poMonth = poMonth || thisMonth();
     var list = A.payoutReport(data, A.monthStart(poMonth), A.monthEnd(poMonth));
     var html = field('Check-out month', '<input type="month" id="pom" value="' + poMonth + '">') +
@@ -2816,14 +2857,16 @@
   var exMonth = null;
   routes.expenses = function () {
     exMonth = exMonth || thisMonth();
-    var s = S(), list = data.expenses.filter(function (e) { return A.monthOf(e.date) === exMonth; }).sort(function (a, b) { return a.date < b.date ? 1 : -1; });
+    var s = S(), cp = curProp(), multi = props().length > 1, list = view().expenses.filter(function (e) { return A.monthOf(e.date) === exMonth; }).sort(function (a, b) { return a.date < b.date ? 1 : -1; });
     var html = '<form id="ef" class="card" novalidate><h3>Add expense</h3><div class="two">' +
       field('Amount ₹', '<input name="amount" type="number" inputmode="decimal" min="0" step="any">') + field('Date', '<input name="date" type="date" value="' + today() + '">') + '</div><div class="two">' +
       field('Category', '<select name="category">' + options(s.expenseCats, s.expenseCats[0]) + '</select>') + field('Paid by', '<select name="method">' + options(['Cash', 'UPI', 'Card', 'Bank Transfer'], 'Cash') + '</select>') + '</div>' +
-      field('Note', '<input name="note" placeholder="e.g. vegetables, Ramesh salary">') + '<div id="eerr"></div><button class="btn primary" type="submit">Add expense</button></form>' +
+      field('Note', '<input name="note" placeholder="e.g. vegetables, Ramesh salary">') +
+      (multi ? field('For property', '<select name="propertyId">' + options(props().map(function (p) { return { id: p.id, name: p.short || p.name }; }), cp || PR.mainPid(s)) + '</select>', '', 'Gives profit per property. Cash still goes in the one daily cash close.') : '') +
+      '<div id="eerr"></div><button class="btn primary" type="submit">Add expense</button></form>' +
       field('Month', '<input type="month" id="em" value="' + exMonth + '">') +
       '<div class="tiles">' + tile('Spent in ' + fmtMonth(exMonth), inr(A.sum(list, function (e) { return e.amount; })), list.length + ' entries') + '</div>' +
-      (list.length ? list.map(function (e) { return '<div class="card pay"><div><b>' + inr(e.amount) + '</b> ' + esc(e.category) + '<br><small>' + fmtDate(e.date) + ' · ' + esc(e.method) + (e.note ? ' · ' + esc(e.note) : '') + '</small></div>' + (e.salaryRef ? '<small>Staff salary<br>(Staff & leave › Salary)</small>' : e.laundryRef ? '<small>Laundry bill<br>(Housekeeping › Laundry)</small>' : '<button class="x" data-delex="' + e.id + '" aria-label="Delete expense">✕</button>') + '</div>'; }).join('') : empty('No expenses this month.'));
+      (list.length ? list.map(function (e) { return '<div class="card pay"><div><b>' + inr(e.amount) + '</b> ' + esc(e.category) + '<br><small>' + fmtDate(e.date) + ' · ' + esc(e.method) + (e.note ? ' · ' + esc(e.note) : '') + (multi && !cp ? ' · ' + esc(PR.label(s, PR.expensePid(s, e))) : '') + '</small></div>' + (e.salaryRef ? '<small>Staff salary<br>(Staff & leave › Salary)</small>' : e.laundryRef ? '<small>Laundry bill<br>(Housekeeping › Laundry)</small>' : '<button class="x" data-delex="' + e.id + '" aria-label="Delete expense">✕</button>') + '</div>'; }).join('') : empty('No expenses this month.'));
     return {
       title: 'Expenses', tab: 'reports', back: '#/reports', html: html, after: function () {
         $('#ef').onsubmit = function (ev) {
@@ -2831,7 +2874,9 @@
           var f = this, amt = r2(f.elements.amount.value);
           if (!(amt > 0)) return ($('#eerr').innerHTML = '<div class="warn">Enter an amount greater than ₹0.</div>');
           if (!A.isDate(f.elements.date.value)) f.elements.date.value = today();
-          data.expenses.push({ id: uid(), amount: amt, date: f.elements.date.value, category: f.elements.category.value, method: f.elements.method.value, note: f.elements.note.value.trim(), createdAt: nowISO(), updatedAt: nowISO() });
+          var ex = { id: uid(), amount: amt, date: f.elements.date.value, category: f.elements.category.value, method: f.elements.method.value, note: f.elements.note.value.trim(), createdAt: nowISO(), updatedAt: nowISO() };
+          if (PR && props().length) ex.propertyId = (f.elements.propertyId && f.elements.propertyId.value) || curProp() || PR.mainPid(S());
+          data.expenses.push(ex);
           exMonth = A.monthOf(f.elements.date.value);
           save().then(function () { toast('Expense added'); render(); });
         };
@@ -2918,7 +2963,7 @@
   /* ---------- MORE ---------- */
   routes.more = function () {
     var groups = [
-      ['Daily work', [['today', 'Today’s arrivals & departures', 'login'], ['housekeeping', 'Housekeeping board', 'broom'], ['cashclose', 'Daily cash close', 'wallet'], ['guestqr', 'Guest QR page (Wi-Fi, rules, menu)', 'qr'], ['future', 'Future bookings', 'calendar'], ['pending', 'Pending payments', 'rupee'], ['staff', 'Staff & leave', 'user'], ['pricing', 'Dynamic pricing', 'rupee']]],
+      ['Daily work', [['today', 'Today’s arrivals & departures', 'login'], ['housekeeping', 'Housekeeping board', 'broom'], ['cashclose', 'Daily cash close', 'wallet'], ['guestqr', 'Guest QR page (Wi-Fi, rules, menu)', 'qr'], ['future', 'Future bookings', 'calendar'], ['pending', 'Pending payments', 'rupee'], ['properties', 'Properties, rooms & staff', 'home'], ['staff', 'Staff & leave', 'user'], ['pricing', 'Dynamic pricing', 'rupee']]],
       ['Connections', [['reminders', 'Notifications & reminders', 'bell'], ['otacal', 'Airbnb, Booking.com & MMT calendars', 'link']]],
       ['Data & setup', [['backup', 'Backup & restore', 'shield'], ['importbk', 'Import old bookings', 'upload'], ['import', 'Import old queries', 'upload'], ['settings', 'Settings', 'settings'], ['about', 'Where my data is stored', 'info']]]];
     return { title: 'More', tab: 'more', html: groups.map(function (g) {
@@ -3911,7 +3956,7 @@
   });
   window.AHApp = { _data: function () { return data; }, _save: function () { return save(true); }, _sync: function () { return waitSync(); }, go: go,
     /* Version 2.0.8: used by staff-leave.js */
-    ext: { routes: routes, S: S, save: save, render: render, go: go, esc: esc, field: field, options: options, tile: tile, empty: empty, inr: inr, expenses: function () { return data.expenses; }, fmtDate: fmtDate, fmtShort: fmtShort, fmtMonth: fmtMonth, today: today, uid: uid, nowISO: nowISO, toast: toast,
+    ext: { routes: routes, S: S, save: save, render: render, go: go, esc: esc, field: field, options: options, tile: tile, empty: empty, inr: inr, expenses: function () { return data.expenses; }, curProp: curProp, setProp: setProp, props: props, view: view, monthly: function (d, ym) { return A.monthlyReport(d, ym); }, physicalRooms: physicalRooms, fmtDate: fmtDate, fmtShort: fmtShort, fmtMonth: fmtMonth, today: today, uid: uid, nowISO: nowISO, toast: toast,
       /* 2.3.1: used by laundry.js for the laundry slip photo (kept on this phone) */
       filePut: filePut, fileGet: fileGet, compressImage: compressImage, haptic: haptic } };
 })();
