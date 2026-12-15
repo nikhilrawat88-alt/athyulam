@@ -532,6 +532,8 @@ body{padding-bottom:calc(var(--tabh) + env(safe-area-inset-bottom))}
 #tabs .sidesep{display:none}
 @media (min-width:1024px){#tabs .sidesep{display:block}}
 @media print{.sumbar,.formnav,.pickbar,.seg,.syncdot,#logo{display:none!important}body{padding-left:0!important}}
+/* 2.5.0: staff phones have no Queries / Reports / cash close */
+body.role-staff #tabs a[data-tab=queries],body.role-staff #tabs a[data-tab=reports],body.role-staff #tabs a[data-tab=x-cash],body.role-staff #tabs a[data-tab=x-hk]{display:none!important}
 </style>
 </head>
 <body>

@@ -2,7 +2,7 @@
 (function () {
   'use strict';
   var A = AH, inr = A.inr, num = A.num, r2 = A.r2;
-  var APP_VERSION = '2.4.0';
+  var APP_VERSION = '2.5.0';
 
   /* ---------- tiny helpers ---------- */
   function $(s, el) { return (el || document).querySelector(s); }
@@ -213,7 +213,7 @@
   /* ---------- change tracking for two-way sync ----------
      Every record gets a fresh updatedAt when its content changes; removed records are remembered as deleted,
      so another device that syncs later learns about the deletion instead of bringing the record back. */
-  var DEVICE_KEYS = ['pinHash', 'pinSalt', 'syncToken', 'syncUrl', 'autoSync', 'lockMinutes', 'settingsAt'];
+  var DEVICE_KEYS = ['pinHash', 'pinSalt', 'syncToken', 'syncUrl', 'autoSync', 'lockMinutes', 'settingsAt', 'session', 'me'];
   var known = {}, knownSettings = '', resetting = false;
   function fp(x) { return JSON.stringify(x, function (k, v) { return k === 'updatedAt' || k === 'local' || k === 'driveUrl' || k === '_srv' ? undefined : v; }); }
   function settingsFp(st) { var o = {}; Object.keys(st || {}).sort().forEach(function (k) { if (DEVICE_KEYS.indexOf(k) < 0) o[k] = st[k]; }); return JSON.stringify(o); }
@@ -261,7 +261,7 @@
   function setProp(id) { try { localStorage.setItem('ahProp', id || ''); } catch (e) { window.__ahProp = id || ''; } }
   function view() { var p = curProp(); return p ? PR.scope(data, p) : data; }
   function physicalRoomsV() { var p = curProp(); return physicalRooms().filter(function (r) { return !p || PR.roomPid(S(), r) === p; }); }
-  var PROP_ROUTES = ['home', 'bookings', 'today', 'future', 'pending', 'calendar', 'housekeeping', 'expenses', 'analytics', 'daily', 'monthly', 'platform', 'payouts', 'laundry', 'staff', 'salary', 'staffcal'];
+  var PROP_ROUTES = ['home', 'bookings', 'today', 'future', 'pending', 'calendar', 'housekeeping', 'cashclose', 'expenses', 'analytics', 'daily', 'monthly', 'platform', 'payouts', 'laundry', 'staff', 'salary', 'staffcal'];
   function propBar(name) {
     if (props().length < 2 || PROP_ROUTES.indexOf(name) < 0) return '';
     var cur = curProp();
@@ -551,6 +551,9 @@
     if (locked()) return renderLock();
     var parts = (location.hash || '#/home').slice(2).split('/');
     var name = parts[0] || 'home', arg = parts.slice(1).join('/');
+    /* 2.5.0: a staff / partner phone opens only the screens of its role (the Google Sheet enforces the data) */
+    if (!canRoute(name, arg)) { name = 'home'; arg = ''; try { history.replaceState(null, '', '#/home'); } catch (e) { /* ignore */ } }
+    document.body.classList.toggle('role-staff', role() === 'staff'); document.body.classList.toggle('role-partner', role() === 'partner');
     var v = (routes[name] || routes.home)(decodeURIComponent(arg || ''));
     $('#title').textContent = v.title || S().businessName;
     var bk = $('#back'), lg = $('#logo');
@@ -723,18 +726,19 @@
 
   /* ---------- HOME (version 2.0 layout: today first, then money, rooms, pipeline) ---------- */
   routes.home = function () {
+    if (role() === 'staff') return staffHome();
     var data = view(); /* 2.4.0: read-only, filtered by the property switch */
     var t = today(), dr = A.dailyReport(data, t), mr = A.monthlyReport(data, thisMonth()), lm = A.monthlyReport(data, A.prevMonth(thisMonth()));
     var fut = A.futureBookings(data, A.addDays(t, 1)).slice(0, 5);
     var owed = A.outstandingAll(data).filter(function (x) { return x.c.outstanding > 0; }).sort(function (a, b) { return a.b.checkIn < b.b.checkIn ? -1 : 1; });
     var owedSum = A.sum(owed, function (x) { return x.c.outstanding; });
-    var al = alerts(data === allData() ? null : data).filter(function (a) { return alertInView(a, data); }), rooms = physicalRoomsV(), hc = { dirty: 0, cleaning: 0, ready: 0 }; rooms.forEach(function (r) { hc[hkOf(r)]++; });
-    var cc = closeOf(t);
+    var al = alerts(data === allData() ? null : data).filter(function (a) { return alertInView(a, data) && canHref(a.href); }), rooms = physicalRoomsV(), hc = { dirty: 0, cleaning: 0, ready: 0 }; rooms.forEach(function (r) { hc[hkOf(r)]++; });
+    var cc = closeOf(t, cashPid());
     var html = '<div class="hello"><div><small>' + fmtDate(t) + '</small><h2 class="hello-h">' + greeting() + '</h2></div>' +
       '<div class="hello-act"><a class="btn primary" href="#/new">' + icon('plus') + 'Booking</a><a class="btn" href="#/qnew">' + icon('plus') + 'Query</a></div></div>' +
       (al.length ? '<div class="alerts">' + al.sort(function (a, b) { return (a.cls === 'red' ? 0 : 1) - (b.cls === 'red' ? 0 : 1); }).map(function (a, i) { return '<a class="alert ' + a.cls + (i > 1 ? ' extra' : '') + '" href="' + a.href + '">' + icon(a.cls === 'grey' ? 'info' : 'alert') + '<span>' + esc(a.text) + '</span>' + icon('chev-right', 'end') + '</a>'; }).join('') +
         (al.length > 2 ? '<button type="button" class="link alerts-more" onclick="this.parentNode.classList.add(\'all\');this.remove()">Show ' + (al.length - 2) + ' more alert' + (al.length > 3 ? 's' : '') + '</button>' : '') + '</div>' : '') +
-      (window.AHPricing ? AHPricing.homeCard() : '') +
+      (window.AHPricing && isOwner() ? AHPricing.homeCard() : '') +
       '<div class="todaygrid">' +
       '<div class="tcard"><div class="tc-h">' + icon('login') + 'Arrivals<b>' + dr.checkIns.length + '</b></div>' + miniList(dr.checkIns, 'No arrivals today') + '</div>' +
       '<div class="tcard"><div class="tc-h">' + icon('logout') + 'Departures<b>' + dr.checkOuts.length + '</b></div>' + miniList(dr.checkOuts, 'No departures today') + '</div>' +
@@ -840,7 +844,7 @@
       '<div class="fld"><span>Rooms <small style="display:inline">— filled from the tariff × nights; type over it to change</small></span><div id="roomsBox"></div>' + (e.roomId ? '<em class="err">' + esc(e.roomId) + '</em>' : '') + '</div>' +
       '<div class="actions"><button type="button" class="btn sm" id="addRoom">' + icon('plus') + 'Add room</button><button type="button" class="btn sm" id="ratecard">Recalculate all from tariff</button></div>' +
       '<div class="two">' + field('Booking source', '<select name="source">' + options(s.sources.filter(function (x) { return x !== 'Not recorded' || x === b.source; }), b.source) + '</select>') +
-      field('Status', '<select name="status">' + options(A.STATUSES.concat(A.STATUSES.indexOf(b.status) < 0 ? [b.status] : []), b.status) + '</select>') + '</div>' +
+      field('Status', '<select name="status">' + options(A.STATUSES.concat(A.STATUSES.indexOf(b.status) < 0 ? [b.status] : []).filter(function (x) { return role() !== 'staff' || x !== 'Cancelled' || b.status === x; }), b.status) + '</select>') + '</div>' +
       '<div id="overlap"></div></div>' +
 
       '<div class="card' + lk + '" id="fg-food"><h3>' + icon('food') + 'Food & services (day by day)</h3>' +
@@ -1397,20 +1401,20 @@
       '<div class="big3"><div><small>Total bill</small><b>' + inr(c.total) + '</b></div><div><small>Received</small><b>' + inr(c.received) + '</b></div><div><small>' + (c.outstanding < 0 ? 'Refund due' : 'Balance') + '</small><b class="' + (c.outstanding > 0 ? 'due' : '') + '">' + inr(Math.abs(c.outstanding)) + '</b></div></div>' +
       (flag ? '<div class="flag fl-' + flag + '">' + flagLabel(flag) + '</div>' : '') +
       (missingBits(b).length ? '<div class="flag fl-pending">Still to add: ' + esc(missingBits(b).join(', ')) + '</div>' : '') + '</div>' +
-      '<div class="actions">' + actions + '<a class="btn" href="#/pay/' + b.id + '">Record payment</a><a class="btn" href="#/pay/' + b.id + '/refund">Record refund</a><a class="btn" href="#/edit/' + b.id + '">Edit</a></div>' +
-      historyCard(hist, false) + welcomeCard(b) + guestsCard(b) + fsCard(b, c) +
+      '<div class="actions">' + actions + '<a class="btn" href="#/pay/' + b.id + '">Record payment</a>' + (role() === 'staff' ? '' : '<a class="btn" href="#/pay/' + b.id + '/refund">Record refund</a>') + '<a class="btn" href="#/edit/' + b.id + '">Edit</a></div>' +
+      historyCard(hist, false) + welcomeCard(b) + (b._idHidden ? '<div class="alert grey">' + icon('lock') + 'ID details and ID photos show from the arrival day.</div>' : '') + guestsCard(b) + fsCard(b, c) +
       wholeHtml(b) +
       '<div class="card"><h3>Bill breakdown</h3>' +
       (A.isCancelled(b) ? row('Cancellation fee kept', inr(c.cancelFee)) : billRows(b, c)) +
       row('Total bill', inr(c.total), 'strong') + row('Received (payments − refunds)', inr(c.received)) + row(c.outstanding < 0 ? 'Refund due to guest' : 'Outstanding balance', inr(Math.abs(c.outstanding)), 'strong') +
-      '<hr>' + row('Platform commission (your expense)', inr(c.commission), 'muted') + row('Net revenue after commission', inr(c.net), 'muted') + '</div>' +
+      (role() === 'staff' ? '' : '<hr>' + row('Platform commission (your expense)', inr(c.commission), 'muted') + row('Net revenue after commission', inr(c.net), 'muted')) + '</div>' +
       '<div class="card"><h3>Payments</h3>' + (pays.filter(function (p) { return !p.reversalOf; }).length ? pays.filter(function (p) { return !p.reversalOf; }).map(function (p) {
         /* 2.2.0: a cancelled payment stays, crossed out; its reversal (same amount, minus) is kept beside it */
         return '<div class="pay' + (p.cancelled ? ' payx' : '') + '"><div><b>' + (p.type === 'refund' ? '−' : '') + inr(p.amount) + '</b> ' + esc(p.method) + (p.type === 'refund' ? ' <span class="tag">refund</span>' : '') + '<br><small>' + fmtDate(p.date) + (p.ref ? ' · ' + esc(p.ref) : '') +
           (p.cancelled ? '<br>Cancelled ' + fmtShort(String(p.cancelledAt || '').slice(0, 10)) + (p.cancelReason ? ': ' + esc(p.cancelReason) : '') + ' · reversed' : '') + '</small></div>' +
-          (p.cancelled ? '' : '<button class="btn sm" data-delpay="' + p.id + '">Cancel</button>') + '</div>';
+          (p.cancelled || role() === 'staff' ? '' : '<button class="btn sm" data-delpay="' + p.id + '">Cancel</button>') + '</div>';
       }).join('') : '<p class="small">No payments recorded yet.</p>') + '</div>' +
-      (b.source !== 'Direct Booking' ? '<div class="card"><h3>Platform payout</h3><p class="small">If ' + esc(b.source) + ' collected money from the guest, record that as a payment with method "Online Platform". Then enter what actually reached your bank here.</p><div class="two">' +
+      (b.source !== 'Direct Booking' && role() !== 'staff' ? '<div class="card"><h3>Platform payout</h3><p class="small">If ' + esc(b.source) + ' collected money from the guest, record that as a payment with method "Online Platform". Then enter what actually reached your bank here.</p><div class="two">' +
         field('Payout received ₹', '<input id="po_amt" type="number" inputmode="decimal" step="any" value="' + esc(b.payoutReceived) + '">') +
         field('Payout date', '<input id="po_date" type="date" value="' + esc(b.payoutDate) + '">') + '</div>' +
         field('Payout reference', '<input id="po_ref" value="' + esc(b.payoutRef) + '">') + '<button class="btn" id="po_save">Save payout</button></div>' : '') +
@@ -1976,11 +1980,11 @@
         }
         function readBill(did, blob, lang) {
           var st = S();
-          if (!st.syncUrl || !st.syncToken) { $('#scanBox').innerHTML = '<div class="warn">Photo saved. Reading needs Cloud sync (More → Settings). Add the items by hand below.</div>'; return; }
+          if (!cloudReady()) { $('#scanBox').innerHTML = '<div class="warn">Photo saved. Reading needs Cloud sync (More → Settings). Add the items by hand below.</div>'; return; }
           if (!navigator.onLine) { $('#scanBox').innerHTML = '<div class="warn">Photo saved. You are offline: add the items by hand, or try the photo again with internet.</div>'; return; }
           $('#scanBox').innerHTML = '<p class="small">Reading the bill… (about 10 seconds)</p>';
           return toB64(blob).then(function (b64) {
-            return fetch(st.syncUrl, { method: 'POST', redirect: 'follow', body: JSON.stringify({ token: st.syncToken, action: 'ocr', bookingId: bid, docId: did, mime: blob.type || 'image/jpeg', lang: lang, data: b64 }) }).then(function (r) { return r.text(); });
+            return fetch(st.syncUrl, { method: 'POST', redirect: 'follow', body: JSON.stringify(authOf({ action: 'ocr', bookingId: bid, docId: did, mime: blob.type || 'image/jpeg', lang: lang, data: b64 })) }).then(function (r) { return r.text(); });
           }).then(function (t) {
             var j; try { j = JSON.parse(t); } catch (e) { throw new Error('Unexpected reply from Google. Update Code.gs to version 1.8 and deploy a new version.'); }
             if (!j.ok) throw new Error(j.error || 'Could not read the bill');
@@ -2490,6 +2494,7 @@
   /* Version 2.0: the room calendar draws each stay as one bar with the guest's name. Tap (or drag with a mouse)
      across empty nights to start a booking for those dates. */
   function roomsNav(on) {
+    if (!canRoute('housekeeping')) return '';
     return '<div class="seg noprint"><a href="#/calendar" class="' + (on === 'cal' ? 'on' : '') + '">' + icon('calendar') + 'Calendar</a><a href="#/housekeeping" class="' + (on === 'hk' ? 'on' : '') + '">' + icon('broom') + 'Housekeeping</a></div>';
   }
   routes.calendar = function () {
@@ -2633,22 +2638,29 @@
      What the app recorded for a day (by payment method) against what was actually counted. Kept in Settings
      (last 120 days), so it reaches the other device and the Sheet with the next sync. Opening cash = the cash counted
      at the previous close. */
+  /* 2.5.0: one cash close per property (owner, 15-12-2026). "All properties" keeps the whole-business close of
+     earlier versions; a close made with a property picked counts only that property's payments and expenses. */
   function closes() { var s = S(); s.cashCloses = s.cashCloses || []; return s.cashCloses; }
-  function closeOf(ds) { return closes().filter(function (c) { return c.date === ds; })[0]; }
-  function prevClose(ds) { return closes().filter(function (c) { return c.date < ds; }).sort(function (a, b) { return a.date < b.date ? 1 : -1; })[0]; }
-  function dayCash(ds) {
-    var col = A.dailyReport(data, ds).collections, m = col.byMethod;
-    var exp = (data.expenses || []).filter(function (e) { return e.date === ds; });
+  function cashPid() { var p = curProp(), m = me(); if (!p && m && m.role === 'partner' && (m.pids || []).length === 1) p = m.pids[0]; return p; }
+  function closesFor(pid) { return closes().filter(function (c) { return (c.pid || '') === (pid || ''); }); }
+  function closeOf(ds, pid) { return closesFor(pid).filter(function (c) { return c.date === ds; })[0]; }
+  function prevClose(ds, pid) { return closesFor(pid).filter(function (c) { return c.date < ds; }).sort(function (a, b) { return a.date < b.date ? 1 : -1; })[0]; }
+  function dayCash(ds, pid) {
+    var dv = pid && PR ? PR.scope(data, pid) : data;
+    var col = A.dailyReport(dv, ds).collections, m = col.byMethod;
+    var exp = (dv.expenses || []).filter(function (e) { return e.date === ds; });
     var cashExp = A.sum(exp.filter(function (e) { return e.method === 'Cash'; }), function (e) { return e.amount; });
-    var pc = prevClose(ds), opening = pc ? num(pc.cashCounted) : 0;
+    var pc = prevClose(ds, pid), opening = pc ? num(pc.cashCounted) : 0;
     var out = { col: col, cash: num(m.Cash), upi: num(m.UPI), card: num(m.Card), bank: num(m['Bank Transfer']), cashExp: r2(cashExp), opening: opening, prev: pc };
     return out;
   }
   routes.cashclose = function (arg) {
-    var ds = A.isDate(arg) ? arg : today(), x = dayCash(ds), c = closeOf(ds) || {};
+    var pid = cashPid();
+    if (role() === 'partner' && !pid) return { title: 'Daily cash close', tab: 'reports', back: '#/reports', html: empty('Pick a property at the top to close its cash.') };
+    var ds = A.isDate(arg) ? arg : today(), x = dayCash(ds, pid), c = closeOf(ds, pid) || {};
     var outV = num(c.cashOut), expected = r2(x.opening + x.cash - x.cashExp - outV);
     function diffHtml(d) { d = r2(d); return Math.abs(d) < 0.5 ? '<span class="chg good">Matches</span>' : '<span class="chg bad">' + (d > 0 ? 'Extra ' : 'Short ') + inr(Math.abs(d)) + '</span>'; }
-    var hist = closes().slice().sort(function (a, b) { return a.date < b.date ? 1 : -1; }).slice(0, 14);
+    var hist = closesFor(pid).slice().sort(function (a, b) { return a.date < b.date ? 1 : -1; }).slice(0, 14);
     var html = '<form id="ccf" novalidate>' +
       '<div class="monthbar"><a class="btn sm icon-only" href="#/cashclose/' + A.addDays(ds, -1) + '" aria-label="Previous day">' + icon('chev-left') + '</a><b>' + fmtDate(ds) + '</b>' +
       '<span class="mb-r">' + (ds !== today() ? '<a class="btn sm" href="#/cashclose/' + today() + '">Today</a>' : '') + (ds < today() ? '<a class="btn sm icon-only" href="#/cashclose/' + A.addDays(ds, 1) + '" aria-label="Next day">' + icon('chev-right') + '</a>' : '') + '</span></div>' +
@@ -2673,7 +2685,7 @@
         return '<tr><td><a href="#/cashclose/' + h.date + '">' + fmtShort(h.date) + '</a></td><td>' + dd(h.cashDiff) + '</td><td>' + (h.upiSeen == null ? '—' : dd(h.upiDiff)) + '</td><td>' + (h.bankSeen == null ? '—' : dd(h.bankDiff)) + '</td></tr>';
       }).join('') + '</table></div>' : empty('No days closed yet.'));
     return {
-      title: 'Daily cash close', tab: 'reports', back: '#/reports', html: html, after: function () {
+      title: 'Daily cash close' + (pid && PR ? ' · ' + PR.label(S(), pid) : ''), tab: 'reports', back: '#/reports', html: html, after: function () {
         var f = $('#ccf');
         function vals() {
           var g = function (k) { var v = String(f.elements[k].value).trim(); return v === '' ? null : num(v); };
@@ -2691,12 +2703,12 @@
           e.preventDefault();
           var v = vals();
           if (v.cashCounted == null) { toast('Enter the cash counted first.', true); f.elements.cashCounted.focus(); return; }
-          var list = closes().filter(function (c2) { return c2.date !== ds; });
-          list.push({ date: ds, cashIn: x.cash, cashExp: x.cashExp, opening: x.opening, cashOut: v.cashOut, cashCounted: v.cashCounted, cashDiff: r2(v.cashCounted - v.expected),
+          var list = closes().filter(function (c2) { return !(c2.date === ds && (c2.pid || '') === (pid || '')); });
+          list.push({ date: ds, pid: pid || undefined, cashIn: x.cash, cashExp: x.cashExp, opening: x.opening, cashOut: v.cashOut, cashCounted: v.cashCounted, cashDiff: r2(v.cashCounted - v.expected),
             upi: x.upi, upiSeen: v.upiSeen, upiDiff: v.upiSeen == null ? null : r2(v.upiSeen - x.upi), bank: r2(x.card + x.bank), bankSeen: v.bankSeen, bankDiff: v.bankSeen == null ? null : r2(v.bankSeen - x.card - x.bank),
             note: f.elements.note.value.trim(), at: nowISO() });
           list.sort(function (a, b) { return a.date < b.date ? -1 : 1; });
-          S().cashCloses = list.slice(-120);
+          S().cashCloses = JSON.parse(JSON.stringify(list.slice(-400)));
           save(); haptic(); toast('Day closed'); render();
         };
       }
@@ -2709,6 +2721,7 @@
       ['platform', 'Platform revenue', 'Bookings, commission and net by platform'], ['gst', 'GST summary', 'Taxable value and GST by rate for your CA'],
       ['conversion', 'Query conversion', 'Queries vs bookings by channel'], ['payouts', 'OTA payouts', 'Match what platforms paid you'], ['expenses', 'Expenses', 'Groceries, staff, bills and more'], ['pending', 'Pending payments', 'Who owes what']];
     var ic = { cashclose: 'wallet', analytics: 'chart', daily: 'calendar', monthly: 'calendar', platform: 'globe', gst: 'receipt', conversion: 'funnel', payouts: 'bank', expenses: 'cart', pending: 'rupee' };
+    items = items.filter(function (i) { return canRoute(i[0]); });
     return { title: 'Reports', tab: 'reports', html: '<div class="card list">' + items.map(function (i) { return '<a class="li two-line" href="#/' + i[0] + '">' + icon(ic[i[0]] || 'chart') + '<span><b>' + i[1] + '</b><small>' + i[2] + '</small></span>' + icon('chev-right', 'end') + '</a>'; }).join('') + '</div>' };
   };
   function exportBar(id) { return '<div class="actions noprint"><button class="btn" id="' + id + 'csv">Export CSV</button><button class="btn" onclick="window.print()">Print / Save PDF</button></div>'; }
@@ -2965,7 +2978,9 @@
     var groups = [
       ['Daily work', [['today', 'Today’s arrivals & departures', 'login'], ['housekeeping', 'Housekeeping board', 'broom'], ['cashclose', 'Daily cash close', 'wallet'], ['guestqr', 'Guest QR page (Wi-Fi, rules, menu)', 'qr'], ['future', 'Future bookings', 'calendar'], ['pending', 'Pending payments', 'rupee'], ['properties', 'Properties, rooms & staff', 'home'], ['staff', 'Staff & leave', 'user'], ['pricing', 'Dynamic pricing', 'rupee']]],
       ['Connections', [['reminders', 'Notifications & reminders', 'bell'], ['otacal', 'Airbnb, Booking.com & MMT calendars', 'link']]],
-      ['Data & setup', [['backup', 'Backup & restore', 'shield'], ['importbk', 'Import old bookings', 'upload'], ['import', 'Import old queries', 'upload'], ['settings', 'Settings', 'settings'], ['about', 'Where my data is stored', 'info']]]];
+      ['Data & setup', [['users', 'Staff & partner logins', 'lock'], ['backup', 'Backup & restore', 'shield'], ['importbk', 'Import old bookings', 'upload'], ['import', 'Import old queries', 'upload'], ['settings', isOwner() ? 'Settings' : 'My account & sign out', isOwner() ? 'settings' : 'user'], ['about', 'Where my data is stored', 'info']]]];
+    /* 2.5.0: only what this phone's role can open */
+    groups = groups.map(function (g) { return [g[0], g[1].filter(function (i) { return canRoute(i[0]); })]; }).filter(function (g) { return g[1].length; });
     return { title: 'More', tab: 'more', html: groups.map(function (g) {
       return '<h2>' + g[0] + '</h2><div class="card list">' + g[1].map(function (i) { return '<a class="li" href="#/' + i[0] + '">' + icon(i[2]) + '<span>' + i[1] + '</span>' + icon('chev-right', 'end') + '</a>'; }).join('') + '</div>';
     }).join('') + '<p class="small center">Version ' + APP_VERSION + '</p>' };
@@ -3417,7 +3432,7 @@
           var pw = $('#bpw1').value;
           if (pw.length < 8) return toast('Choose a backup password of at least 8 characters.', true);
           if (pw !== $('#bpw2').value) return toast('The two passwords do not match.', true);
-          var plain = JSON.stringify({ app: 'athulyam-guest-manager', version: APP_VERSION, exportedAt: nowISO(), settings: Object.assign({}, data.settings, { pinHash: '', pinSalt: '', syncToken: '' }), bookings: data.bookings, payments: data.payments, expenses: data.expenses, queries: data.queries }, null, 1);
+          var plain = JSON.stringify({ app: 'athulyam-guest-manager', version: APP_VERSION, exportedAt: nowISO(), settings: Object.assign({}, data.settings, { pinHash: '', pinSalt: '', syncToken: '', session: '', me: null }), bookings: data.bookings, payments: data.payments, expenses: data.expenses, queries: data.queries }, null, 1);
           lockBackup(plain, pw).then(function (payload) { return deliverFile('athulyam-backup-' + today() + '.json', payload, 'application/json'); }).then(function (ok) {
             if (ok) { data.meta.lastBackup = nowISO(); save(true).then(function () { toast('Backup exported'); render(); }); }
           });
@@ -3500,6 +3515,7 @@
 
   /* ---------- SETTINGS ---------- */
   routes.settings = function () {
+    if (!isOwner()) return accountView();
     var s = S();
     var html = '<form id="sf" novalidate>' +
       '<div class="card"><h3>Business letterhead (confirmations and invoices)</h3>' +
@@ -3566,7 +3582,8 @@
       field('Web app URL', '<input id="surl" value="' + esc(s.syncUrl) + '" placeholder="FILL IN: https://script.google.com/macros/s/…/exec">') +
       field('Sync key', '<input id="stok" value="' + esc(s.syncToken) + '" placeholder="FILL IN: key shown in your Sheet" autocomplete="off">') +
       '<label class="chk"><input type="checkbox" id="sauto"' + (s.autoSync ? ' checked' : '') + '> Sync after every change I save (when online)</label><p class="small">There is no timed syncing. To get changes made on the other device, tap Sync now (here, at the bottom of any booking or query, or on Home).</p>' +
-      '<div class="actions"><button class="btn" id="ssave">Save sync settings</button><button class="btn primary" id="snow">Sync now</button></div><div id="smsg">' + syncStatusHtml() + '</div></div>';
+      '<div class="actions"><button class="btn" id="ssave">Save sync settings</button><button class="btn primary" id="snow">Sync now</button></div><div id="smsg">' + syncStatusHtml() + '</div>' +
+      '<p class="small">Staff or partner phone? Do not enter the Sync key: <a href="#/login">sign in with your email</a>. Owner: add people in More → Staff & partner logins.</p></div>';
     return {
       title: 'Settings', tab: 'more', back: '#/more', html: html, after: function () {
         var f = $('#sf');
@@ -3676,7 +3693,7 @@
   var syncTimer = null, syncing = false;
   var syncAgain = false;
   function scheduleSync() {
-    var s = data.settings; if (!s.autoSync || !s.syncUrl || !s.syncToken) return;
+    var s = data.settings; if (!s.autoSync || !cloudReady()) return;
     clearTimeout(syncTimer); syncTimer = setTimeout(function () { syncNow(false); }, 1500);
   }
   /* Sync now box at the bottom of each booking and query (and on Home). */
@@ -3695,7 +3712,7 @@
   }
   function syncNow(manual) {
     var s = data.settings;
-    if (!s.syncUrl || !s.syncToken) { if (manual) toast('Enter the web app URL and sync key first.', true); return; }
+    if (!cloudReady()) { if (manual) toast(s.syncUrl ? 'Sign in again (More → My account).' : 'Enter the web app URL and sync key first.', true); return; }
     if (!navigator.onLine) { if (manual) toast('You are offline. Data is safe on the phone; sync later.', true); return; }
     if (syncing) { syncAgain = true; return; } syncing = true; syncAgain = false; syncDot();
     /* 2.2.1: send only what changed since the last sync (full copy the first time, after a restore/clear, once a day,
@@ -3705,15 +3722,18 @@
     var full = !m0.srvGen || !m0.syncCut || !m0.lastFullAt || (Date.now() - new Date(m0.lastFullAt).getTime()) > 864e5;
     var cut = nowISO(), dirty = m0.dirty = m0.dirty || {}, sentD = Object.assign({}, dirty), sentS = m0.dirtySettings || '';
     var pickK = function (k) { return full ? data[k] : (data[k] || []).filter(function (r) { return dirty[k + ':' + r.id]; }); };
-    var body = JSON.stringify({ token: s.syncToken, action: 'sync', sentAt: nowISO(), appVersion: APP_VERSION, delta: !full, quick: quick, since: full ? '' : (m0.srvSince || ''), gen: m0.srvGen || '',
-      data: { settings: full || sentS ? Object.assign({}, s, { pinHash: '', pinSalt: '', syncToken: '' }) : {}, bookings: pickK('bookings'), payments: pickK('payments'), expenses: pickK('expenses'), queries: pickK('queries'), deleted: data.deleted || {} } });
+    var body = JSON.stringify(authOf({ action: 'sync', sentAt: nowISO(), appVersion: APP_VERSION, delta: !full, quick: quick, since: full ? '' : (m0.srvSince || ''), gen: m0.srvGen || '',
+      data: { settings: full || sentS ? Object.assign({}, s, { pinHash: '', pinSalt: '', syncToken: '', session: '', me: null }) : {}, bookings: pickK('bookings'), payments: pickK('payments'), expenses: pickK('expenses'), queries: pickK('queries'), deleted: data.deleted || {} } }));
     lastSyncBytes = body.length;
     fetch(s.syncUrl, { method: 'POST', body: body, redirect: 'follow' })
       .then(function (r) { return r.text(); })
       .then(function (t) {
         var j; try { j = JSON.parse(t); } catch (e) { throw new Error('Unexpected reply from Google. Check the web app is deployed with access “Anyone”.'); }
         if (j.needFull) { data.meta.srvGen = ''; data.meta.syncCut = ''; syncAgain = true; return; } /* the Sheet lost its copy or was reset: send everything */
+        if (j.signedOut && S().session) { syncAgain = false; return signOut(j.error || 'You were signed out.'); } /* 2.5.0: owner removed access: data leaves this phone */
         if (!j.ok) throw new Error(j.error || 'Sync rejected');
+        if (j.me && S().session) S().me = j.me;
+        if (j.refused && j.refused.length) toast('Not saved: ' + j.refused[0].why + (j.refused.length > 1 ? ' (+' + (j.refused.length - 1) + ' more)' : ''), true);
         data.meta.lastSync = nowISO(); data.meta.lastSyncError = '';
         if (j.gen && j.since) { data.meta.srvGen = j.gen; data.meta.srvSince = j.since; data.meta.syncCut = cut; if (full) data.meta.lastFullAt = cut; }
         else { data.meta.srvGen = ''; } /* older Code.gs: keep sending full copies */
@@ -3721,7 +3741,7 @@
         var dd = data.meta.dirty || {}; Object.keys(sentD).forEach(function (k) { if (dd[k] === sentD[k]) delete dd[k]; });
         if (full) Object.keys(dd).forEach(function (k) { if (dd[k] <= cut) delete dd[k]; });
         if ((data.meta.dirtySettings || '') === sentS || full) data.meta.dirtySettings = (data.meta.dirtySettings || '') > cut ? data.meta.dirtySettings : '';
-        if (j.data) applyServer(j.data);
+        if (j.data) applyServer(j.data, !!(j.scoped && j.full));
         if (j.ext && Array.isArray(j.ext.blocks)) data.ext = j.ext;
         Object.keys(j.folders || {}).forEach(function (id) { var bk = booking(id); if (bk) bk.driveUrl = j.folders[id]; });
         return save(true).then(function () {
@@ -3738,22 +3758,37 @@
       .then(function () { syncing = false; syncDot(); $$('#smsg,[data-syncmsg]').forEach(function (sm) { sm.innerHTML = syncStatusHtml(); }); $$('[data-syncnow]').forEach(function (x) { x.disabled = false; x.textContent = 'Sync now'; }); if (syncAgain) { syncAgain = false; setTimeout(function () { syncNow(false); }, 300); } });
   }
   /* Bring in what other devices (and the Sheet) changed. Newest change of each record wins; device-only settings stay. */
-  function applyServer(remote) {
+  function applyServer(remote, replace) {
     trackChanges();
     var localDocs = {};
     data.bookings.forEach(function (b) { A.guestsOf(b).concat([{ docs: b.billDocs || [] }]).forEach(function (g) { (g.docs || []).forEach(function (d) { localDocs[d.id] = d.local; }); }); });
-    var m = A.syncMerge(data, remote), mine = data.settings;
-    A.COLLS.forEach(function (k) { data[k] = m[k]; });
-    data.deleted = m.deleted;
-    if (m.settings !== mine) {
-      var ns = JSON.parse(JSON.stringify(m.settings));
+    var m = null, mine = data.settings;
+    if (replace) {
+      /* 2.5.0: a staff / partner phone holds exactly its share as the Sheet sent it (finished stays drop off, refused
+         changes are undone); only changes made on this phone while the sync was running stay on top */
+      var dd = data.meta.dirty || {};
+      A.COLLS.forEach(function (k) {
+        var loc = {}; (data[k] || []).forEach(function (r) { if (r && dd[k + ':' + r.id]) loc[r.id] = r; });
+        var out = (remote[k] || []).map(function (r) { if (loc[r.id]) { var l = loc[r.id]; delete loc[r.id]; return l; } return r; });
+        Object.keys(loc).forEach(function (id) { out.push(loc[id]); });
+        data[k] = out;
+      });
+      data.deleted = remote.deleted || {};
+    } else {
+      m = A.syncMerge(data, remote);
+      A.COLLS.forEach(function (k) { data[k] = m[k]; });
+      data.deleted = m.deleted;
+    }
+    var rs = !isOwner() && remote.settings && Object.keys(remote.settings).length ? remote.settings : (m ? m.settings : mine);
+    if (rs !== mine) {
+      var ns = JSON.parse(JSON.stringify(rs));
       DEVICE_KEYS.forEach(function (k) { if (k !== 'settingsAt') ns[k] = mine[k]; });
       var def = defaultSettings(); Object.keys(def).forEach(function (k) { if (ns[k] === undefined) ns[k] = def[k]; });
       data.settings = ns;
     }
     data.bookings.forEach(function (b) { A.guestsOf(b).concat([{ docs: b.billDocs || [] }]).forEach(function (g) { (g.docs || []).forEach(function (d) { d.local = localDocs[d.id] === undefined ? false : localDocs[d.id]; }); }); });
     trackInit();
-    data.meta.lastMergeStats = m.stats;
+    data.meta.lastMergeStats = m ? m.stats : { scoped: true };
   }
   /* Confirmation / invoice PDF from the Sheet, then the share menu (WhatsApp) with the file attached. */
   /* Confirmation / invoice PDF from the Sheet, then the share menu (WhatsApp) with the file attached.
@@ -3809,7 +3844,7 @@
     if (btn.classList.contains('ready')) { btn.classList.remove('ready'); toast('The booking changed after the PDF was made — making a fresh one…'); }
     if (kind === 'invoice' && b.invoiceOpen) return toast('Finish the invoice revision first (button under Confirmation & invoice).', true);
     var s = S();
-    if (!s.syncUrl || !s.syncToken) return toast('Set up Cloud sync first (More → Settings).', true);
+    if (!cloudReady()) return toast('Set up Cloud sync first (More → Settings).', true);
     if (!navigator.onLine) return toast('You are offline. Try again with internet.', true);
     if (kind === 'invoice' && b.status !== 'Checked Out') return toast('Mark the guest Checked Out first. The invoice is made at check-out.', true);
     if (busyDocs[b.id + '|' + kind]) return toast('Still preparing the PDF…');
@@ -3818,7 +3853,7 @@
     function done() { delete busyDocs[b.id + '|' + kind]; var nb = document.contains(btn) ? btn : $('[data-doc="' + kind + '"]'); if (!nb) return; nb.disabled = false; if (!readyDocs[b.id + '|' + kind]) nb.textContent = label; else showReady(b, kind, nb); }
     waitSync().then(function () {
       if (data.meta.lastSyncError) throw new Error('Sync with the Google Sheet failed (' + data.meta.lastSyncError + '). The PDF was not made, so nothing wrong is sent. Try again.');
-      return fetch(s.syncUrl, { method: 'POST', redirect: 'follow', body: JSON.stringify({ token: s.syncToken, action: 'doc', bookingId: b.id, kind: kind }) }).then(function (r) { return r.text(); });
+      return fetch(s.syncUrl, { method: 'POST', redirect: 'follow', body: JSON.stringify(authOf({ action: 'doc', bookingId: b.id, kind: kind })) }).then(function (r) { return r.text(); });
     }).then(function (t) {
       var j; try { j = JSON.parse(t); } catch (e) { throw new Error('Unexpected reply from Google. Open Apps Script → Deploy → Manage deployments → edit → New version → Deploy.'); }
       if (!j.ok) throw new Error(j.error || 'Could not make the PDF');
@@ -3892,7 +3927,7 @@
         return fileGet(x.d.id).then(function (bl) {
           if (!bl) { x.d.local = false; return; }
           return toB64(bl).then(function (b64) {
-            return fetch(s.syncUrl, { method: 'POST', redirect: 'follow', body: JSON.stringify({ token: s.syncToken, action: 'upload', bookingId: x.b.id, guestId: x.g.id, docId: x.d.id, name: x.d.name, mime: x.d.mime, data: b64 }) })
+            return fetch(s.syncUrl, { method: 'POST', redirect: 'follow', body: JSON.stringify(authOf({ action: 'upload', bookingId: x.b.id, guestId: x.g.id, docId: x.d.id, name: x.d.name, mime: x.d.mime, data: b64 })) })
               .then(function (r) { return r.text(); }).then(function (t) {
                 var j = JSON.parse(t);
                 if (!j.ok) throw new Error(j.error || 'Upload refused');
@@ -3949,6 +3984,179 @@
       }
     } catch (e) { /* storage blocked: carry on with the old page (now safe) */ }
   }
+
+  /* ---------- 2.5.0: STAFF & PARTNER SIGN-IN ----------
+     The owner's phone syncs with the Sync key and sees everything. Staff and partners sign in with a 6-digit code sent
+     to their email; the Google Sheet (Code.gs 2.5.0) then sends their phone only their share and refuses changes their
+     role may not make. The screens below follow the role, but the Sheet is what enforces it. */
+  var EXEC_RE = /^https:\/\/script\.google\.com\/macros\/s\/[\w-]+\/exec$/;
+  function me() { var s = data && data.settings; return s && s.session && s.me ? s.me : null; }
+  function role() { var m = me(); return m ? m.role : 'owner'; }
+  function isOwner() { return role() === 'owner'; }
+  function authOf(o) { var s = S(); if (s.session) o.session = s.session; else o.token = s.syncToken; return o; }
+  function cloudReady() { var s = S(); return !!(s.syncUrl && (s.syncToken || s.session)); }
+  var STAFF_ROUTES = ['home', 'new', 'edit', 'guest', 'gx', 'formc', 'fs', 'pay', 'bill', 'bookings', 'today', 'future', 'calendar', 'pending', 'more', 'settings', 'login', 'about'];
+  var PARTNER_DENY = /^(users?|backup|import|importbk|properties|property|staff|salary|laundry|pricing|pricequote|guestqr|reminders|otacal|otablock)$|^(staff|salary|laundry|pricing|guestqr)/;
+  function canRoute(name, arg) {
+    var r = role();
+    if (name === 'login' || r === 'owner') return true;
+    if (r === 'partner') return !PARTNER_DENY.test(name);
+    if (name === 'pay' && /\/refund$/.test(arg || '')) return false;
+    return STAFF_ROUTES.indexOf(name) >= 0;
+  }
+  function canHref(h) { var p = String(h || '').replace(/^#\//, '').split('/'); return canRoute(p[0] || 'home', p.slice(1).join('/')); }
+
+  /* Everything off this phone (records, settings, ID photos waiting to upload). The Google Sheet keeps its copy. */
+  function clearPhone(keep) {
+    resetting = true;
+    data.bookings = []; data.payments = []; data.expenses = []; data.queries = []; data.deleted = {}; delete data.ext;
+    data.settings = Object.assign(defaultSettings(), { rooms: [], properties: [], staff: [], cashCloses: [] }, keep || {});
+    ['srvGen', 'srvSince', 'syncCut', 'lastFullAt', 'dirtySettings', 'lastSync', 'lastSyncError', 'lastMergeStats'].forEach(function (k) { delete data.meta[k]; });
+    data.meta.dirty = {};
+    readyDocs = {};
+    trackInit(); resetting = false;
+    return fileOp('readwrite', function (st) { st.clear(); }).catch(function () { /* no files */ }).then(function () { return idbPut(JSON.parse(JSON.stringify(data))); });
+  }
+  function signOut(why) {
+    var s = S(), ses = s.session, url = s.syncUrl;
+    if (ses && navigator.onLine) fetch(url, { method: 'POST', redirect: 'follow', body: JSON.stringify({ session: ses, action: 'signout' }) }).catch(function () { /* offline */ });
+    return clearPhone({ syncUrl: url, pinHash: s.pinHash, pinSalt: s.pinSalt, lockMinutes: s.lockMinutes }).then(function () {
+      if (why) toast(why, true);
+      go('#/login/' + encodeURIComponent(url || ''));
+    });
+  }
+  routes.login = function (arg) {
+    var s = S(), url = EXEC_RE.test(arg || '') ? arg : (EXEC_RE.test(s.syncUrl || '') ? s.syncUrl : '');
+    if (me()) return accountView();
+    var ownerHere = !!s.syncToken || data.bookings.length > 0;
+    var html = '<form id="lgf" class="card" novalidate><h3>' + icon('lock') + 'Staff & partner sign-in</h3>' +
+      '<p class="small">Use the email the owner added for you. A 6-digit code is emailed to you.</p>' +
+      (url ? '' : field('Sign-in address (from the owner)', '<input name="url" inputmode="url" autocomplete="off" placeholder="https://script.google.com/macros/s/…/exec">', '', 'Easier: open the sign-in link the owner sent you — this is then filled in.')) +
+      field('Your email', '<input name="email" type="email" inputmode="email" autocomplete="email">') +
+      '<div id="lgcode" class="hide">' + field('Code from the email', '<input name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="6 digits">') + '</div>' +
+      (ownerHere ? '<div class="warn">This phone has the owner’s set-up or data. Signing in here removes it from this phone (everything stays on your Google Sheet).</div>' : '') +
+      '<div id="lgmsg"></div><button class="btn primary big" type="submit" id="lgbtn">Email me a code</button></form>' +
+      '<p class="small center">Owner? Use More → Settings → Cloud sync with your Sync key.</p>';
+    return { title: 'Sign in', back: '#/home', html: html, after: function () {
+      var f = $('#lgf'), sent = false;
+      function msg(t, bad) { $('#lgmsg').innerHTML = t ? '<div class="' + (bad ? 'warn' : 'ok') + '">' + esc(t) + '</div>' : ''; }
+      function u() { return url || String((f.elements.url || {}).value || '').trim(); }
+      function post(o) {
+        return fetch(u(), { method: 'POST', redirect: 'follow', body: JSON.stringify(o) }).then(function (r) { return r.text(); })
+          .then(function (t) { try { return JSON.parse(t); } catch (e) { throw new Error('Unexpected reply from Google. Check the sign-in address, or ask the owner to update Code.gs to 2.5.0.'); } });
+      }
+      f.onsubmit = function (ev) {
+        ev.preventDefault();
+        var email = String(f.elements.email.value).trim().toLowerCase(), b = $('#lgbtn');
+        if (!EXEC_RE.test(u())) return msg('Open the sign-in link the owner sent you (or paste the sign-in address).', true);
+        if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) return msg('Enter your email address.', true);
+        if (!navigator.onLine) return msg('You are offline. Connect to the internet first.', true);
+        if (!sent) {
+          b.disabled = true; b.textContent = 'Sending…';
+          post({ action: 'otp', email: email }).then(function (j) {
+            if (!j.ok) throw new Error(j.error || 'Could not send the code.');
+            sent = true; $('#lgcode').classList.remove('hide'); f.elements.email.readOnly = true; b.textContent = 'Sign in'; msg(j.msg); f.elements.code.focus();
+          }).catch(function (e) { msg(e.message, true); b.textContent = 'Email me a code'; }).then(function () { b.disabled = false; });
+          return;
+        }
+        var code = String(f.elements.code.value).replace(/\D/g, '');
+        if (code.length !== 6) return msg('Enter the 6-digit code from the email.', true);
+        if (ownerHere && !confirm('Remove the owner set-up and all data from this phone, and sign in as ' + email + '?')) return;
+        b.disabled = true; b.textContent = 'Signing in…';
+        post({ action: 'verify', email: email, code: code }).then(function (j) {
+          if (!j.ok) throw new Error(j.error || 'Sign-in failed.');
+          return clearPhone({ syncUrl: u(), session: j.session, me: j.me, autoSync: true, pinHash: s.pinHash, pinSalt: s.pinSalt, lockMinutes: s.lockMinutes }).then(function () {
+            toast('Signed in as ' + (j.me.name || email)); go('#/home'); syncNow(true);
+          });
+        }).catch(function (e) { msg(e.message, true); b.textContent = 'Sign in'; b.disabled = false; });
+      };
+    } };
+  };
+  function accountView() {
+    var m = me() || {}, s = S();
+    var pl = (m.pids || []).map(function (id) { return (PR && PR.label(s, id)) || id; }).join(', ');
+    var html = '<div class="card"><h3>' + icon('user') + esc(m.name || m.email || '') + '</h3>' + row('Email', esc(m.email || '')) + row('Access', m.role === 'partner' ? 'Partner' : 'Staff') + row('Property', esc(pl || '—')) +
+      '<p class="small">' + (m.role === 'partner' ? 'You see and manage everything of your property: bookings, payments, expenses, queries, reports, cash close and housekeeping. Settings, staff, laundry and pricing stay with the owner.'
+        : 'You see guests staying now and arriving in the next 7 days at your property. ID details show while the guest is staying. You can add bookings, food and services, and payments received.') + '</p></div>' +
+      syncCard() +
+      '<div class="card"><h3>' + icon('logout') + 'Sign out</h3><p class="small">Removes all data from this phone. Changes not yet synced are lost, so tap Sync now first.</p><button class="btn danger" type="button" id="sgout">Sign out of this phone</button></div>';
+    return { title: 'My account', tab: 'more', back: '#/more', html: html, after: function () {
+      bindSyncCard();
+      $('#sgout').onclick = function () { if (confirm('Sign out and remove all data from this phone?')) signOut(); };
+    } };
+  }
+  /* Staff Home: today's work only — no money totals, no reports. */
+  function staffHome() {
+    var dv = view(), t = today(), dr = A.dailyReport(dv, t), fut = A.futureBookings(dv, A.addDays(t, 1)).slice(0, 10);
+    var html = '<div class="hello"><div><small>' + fmtDate(t) + '</small><h2 class="hello-h">' + greeting() + '</h2></div>' +
+      '<div class="hello-act"><a class="btn primary" href="#/new">' + icon('plus') + 'Booking</a></div></div>' +
+      '<div class="todaygrid">' +
+      '<div class="tcard"><div class="tc-h">' + icon('login') + 'Arrivals<b>' + dr.checkIns.length + '</b></div>' + miniList(dr.checkIns, 'No arrivals today') + '</div>' +
+      '<div class="tcard"><div class="tc-h">' + icon('logout') + 'Departures<b>' + dr.checkOuts.length + '</b></div>' + miniList(dr.checkOuts, 'No departures today') + '</div>' +
+      '<div class="tcard"><div class="tc-h">' + icon('bed') + 'In-house<b>' + dr.inHouse.length + '</b></div>' + miniList(dr.inHouse, 'No guests in-house') + '</div></div>' +
+      (dr.checkIns.length ? '<h2>Today’s check-ins</h2>' + dr.checkIns.map(function (b) { return bookingCard(b, { phone: true }); }).join('') : '') +
+      (dr.inHouse.length ? '<h2>Staying now</h2>' + dr.inHouse.map(function (b) { return bookingCard(b, { phone: true }); }).join('') : '') +
+      '<h2>Next 7 days <a class="more" href="#/future">All ›</a></h2>' + (fut.length ? fut.map(function (b) { return bookingCard(b); }).join('') : empty('No arrivals in the next 7 days.')) +
+      syncCard();
+    return { title: S().businessName, html: html, tab: 'home', after: bindSyncCard };
+  }
+  /* Owner: who may sign in, with what access. Kept in Settings (synced), so the Google Sheet knows the list. */
+  function users() { var s = S(); if (!Array.isArray(s.users)) s.users = []; return s.users; }
+  function signInLink() { var u = String(S().syncUrl || '').trim(); return EXEC_RE.test(u) ? location.href.split('#')[0] + '#/login/' + encodeURIComponent(u) : ''; }
+  routes.users = function () {
+    var s = S(), link = signInLink(), list = users();
+    var lbl = function (u) { return (u.pids || []).map(function (id) { return PR && PR.label(s, id); }).filter(Boolean).join(', ') || 'no property'; };
+    var html = '<div class="actions"><a class="btn primary" href="#/user/new">' + icon('plus') + 'Add person</a></div>' +
+      (list.length ? '<div class="card list">' + list.map(function (u) {
+        return '<a class="li two-line" href="#/user/' + esc(u.id) + '">' + icon(u.role === 'partner' ? 'star' : 'user') + '<span><b>' + esc(u.name || u.email) + (u.active === false ? ' <span class="pill">Off</span>' : '') + '</b><small>' +
+          (u.role === 'partner' ? 'Partner' : 'Staff') + ' · ' + esc(lbl(u)) + ' · ' + esc(u.email) + '</small></span>' + icon('chev-right', 'end') + '</a>';
+      }).join('') + '</div>' : empty('Nobody added yet.')) +
+      '<div class="card"><h3>' + icon('link') + 'Sign-in link</h3>' + (link ? '<p class="small">Send this to the people above. They open it on their phone, type their email, then the code they receive.</p><p class="small" style="word-break:break-all">' + esc(link) + '</p>' +
+        '<div class="actions"><a class="btn wa" target="_blank" rel="noopener" href="https://wa.me/?text=' + encodeURIComponent('Sign in to the ' + (s.businessName || 'Athulyam Homes') + ' Guest Manager: ' + link + '\nType your email; you will get a 6-digit code.') + '">WhatsApp the link</a><button class="btn" type="button" id="cplink">Copy link</button></div>'
+        : '<p class="small">Set up Cloud sync first (More → Settings).</p>') + '</div>' +
+      '<div class="card"><h3>' + icon('shield') + 'Who sees what</h3>' +
+      '<p class="small"><b>Staff</b>: their property only — guests staying now and arriving in the next 7 days; ID details only while the guest is staying. They add bookings, food and services, and payments received. No revenue, expenses, reports, queries, settings or older guests; they cannot cancel a booking or a payment.</p>' +
+      '<p class="small"><b>Partner</b>: everything of their property — bookings incl. past guests, payments, expenses, queries, reports, cash close, housekeeping. Settings, staff, laundry and pricing stay with you.</p>' +
+      '<p class="small">Your Google Sheet checks every change, so even a tampered phone gets only its share. Sign-ins and refused changes are listed on the Sheet’s “Access log” tab. Needs Code.gs 2.5.0. Changes here reach the Sheet with the next sync — tap Sync now before the person signs in.</p></div>';
+    return { title: 'Staff & partner logins', tab: 'more', back: '#/more', html: html, after: function () {
+      var c = $('#cplink'); if (c) c.onclick = function () { (navigator.clipboard ? navigator.clipboard.writeText(link) : Promise.reject()).then(function () { toast('Link copied'); }, function () { toast('Copy the link above by hand', true); }); };
+    } };
+  };
+  routes.user = function (id) {
+    var s = S(), isNew = !id || id === 'new', u = isNew ? { role: 'staff', pids: props().length === 1 ? [props()[0].id] : [], active: true } : users().filter(function (x) { return x.id === id; })[0];
+    if (!u) return { title: 'Not found', back: '#/users', html: empty('Person not found.') };
+    var html = '<form id="uf" class="card" novalidate><h3>' + (isNew ? 'Add person' : 'Edit ' + esc(u.name || u.email)) + '</h3>' +
+      field('Name', '<input name="name" value="' + esc(u.name || '') + '">') +
+      field('Email (the sign-in code goes here)', '<input name="email" type="email" inputmode="email" value="' + esc(u.email || '') + '">') +
+      field('Access', '<select name="role">' + options([{ id: 'staff', name: 'Staff' }, { id: 'partner', name: 'Partner' }], u.role) + '</select>', '', 'Staff: guest entry, arrivals, food, payments. Partner: everything of their property.') +
+      '<div class="fld"><span>Property</span>' + props().map(function (p) { return '<label class="chk"><input type="checkbox" name="pid" value="' + esc(p.id) + '"' + ((u.pids || []).indexOf(p.id) >= 0 ? ' checked' : '') + '> ' + esc(p.short || p.name) + '</label>'; }).join('') + '</div>' +
+      (isNew ? '' : '<label class="chk"><input type="checkbox" name="active"' + (u.active !== false ? ' checked' : '') + '> Can sign in</label>') +
+      '<div id="uerr"></div><button class="btn primary big" type="submit">Save</button></form>' +
+      (isNew ? '' : '<div class="card"><h3>' + icon('logout') + 'Sign out their phones</h3><p class="small">Signs this person out on every phone at its next sync (e.g. a lost phone). They can sign in again with a new code.</p><button class="btn danger" type="button" id="usv">Sign out all their phones</button></div>');
+    return { title: isNew ? 'Add person' : 'Edit person', tab: 'more', back: '#/users', html: html, after: function () {
+      $('#uf').onsubmit = function (ev) {
+        ev.preventDefault();
+        var f = this.elements, e = [], email = String(f.email.value).trim().toLowerCase(), rl = f.role.value === 'partner' ? 'partner' : 'staff';
+        var pids = $$('#uf [name=pid]').filter(function (x) { return x.checked; }).map(function (x) { return x.value; });
+        if (!String(f.name.value).trim()) e.push('Enter the name.');
+        if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) e.push('Enter a valid email.');
+        if (users().some(function (x) { return x !== u && String(x.email || '').toLowerCase() === email; })) e.push('Another person already uses this email.');
+        if (!pids.length) e.push('Tick the property.');
+        if (rl === 'staff' && pids.length > 1) e.push('Staff work at one property. Tick only one.');
+        if (e.length) { $('#uerr').innerHTML = '<div class="warn">' + e.map(esc).join('<br>') + '</div>'; return; }
+        /* a new email, role or property ends this person's old sign-ins (their phone then starts clean) */
+        var reset = !isNew && (String(u.email || '').toLowerCase() !== email || u.role !== rl || (u.pids || []).slice().sort().join() !== pids.slice().sort().join());
+        if (isNew) { u.id = 'u-' + uid(); u.createdAt = nowISO(); users().push(u); }
+        u.name = String(f.name.value).trim(); u.email = email; u.role = rl; u.pids = pids; u.active = isNew ? true : f.active.checked; u.updatedAt = nowISO();
+        if (reset) u.sv = (Number(u.sv) || 0) + 1;
+        save(); toast(isNew ? 'Added. Tap Sync now, then send the sign-in link.' : reset ? 'Saved. Their phones will need to sign in again.' : 'Saved'); go('#/users');
+      };
+      var b = $('#usv'); if (b) b.onclick = function () {
+        if (!confirm('Sign ' + (u.name || u.email) + ' out on every phone?')) return;
+        u.sv = (Number(u.sv) || 0) + 1; u.updatedAt = nowISO(); save(); toast('Signed out at their next sync'); go('#/users');
+      };
+    } };
+  };
 
   /* ---------- start ---------- */
   load().then(function () { netBadge(); render(); }).catch(function (e) {
