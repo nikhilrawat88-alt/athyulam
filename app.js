@@ -2,7 +2,7 @@
 (function () {
   'use strict';
   var A = AH, inr = A.inr, num = A.num, r2 = A.r2;
-  var APP_VERSION = '2.2.4';
+  var APP_VERSION = '2.3.0';
 
   /* ---------- tiny helpers ---------- */
   function $(s, el) { return (el || document).querySelector(s); }
@@ -247,6 +247,13 @@
 
   /* ---------- lookups ---------- */
   var S = function () { return data.settings; };
+  /* 2.3.0: automatic room charge. Direct bookings use prices approved on the Dynamic pricing screen (pricing-logic.js);
+     other sources and nights with no approved price use the rate card (season rate or tariff), as before. */
+  function autoRoomTotal(roomId, ci, co, source) {
+    var P = window.AHPricingRules;
+    if (P && source === 'Direct Booking' && P.hasApproved(S(), roomId, ci, co)) return P.directTotal(S(), roomId, ci, co);
+    return A.rateCardTotal(S(), roomId, ci, co);
+  }
   function gstByRate(c) {
     var m = {}; (c.roomParts || []).forEach(function (p) { if (!p.gst && !p.taxable) return; var x = m[p.rate] = m[p.rate] || { rate: p.rate, gst: 0, taxable: 0 }; x.gst = r2(x.gst + p.gst); x.taxable = r2(x.taxable + p.taxable); });
     return Object.keys(m).map(function (k) { return m[k]; }).filter(function (x) { return x.gst; });
@@ -696,6 +703,7 @@
       '<div class="hello-act"><a class="btn primary" href="#/new">' + icon('plus') + 'Booking</a><a class="btn" href="#/qnew">' + icon('plus') + 'Query</a></div></div>' +
       (al.length ? '<div class="alerts">' + al.sort(function (a, b) { return (a.cls === 'red' ? 0 : 1) - (b.cls === 'red' ? 0 : 1); }).map(function (a, i) { return '<a class="alert ' + a.cls + (i > 1 ? ' extra' : '') + '" href="' + a.href + '">' + icon(a.cls === 'grey' ? 'info' : 'alert') + '<span>' + esc(a.text) + '</span>' + icon('chev-right', 'end') + '</a>'; }).join('') +
         (al.length > 2 ? '<button type="button" class="link alerts-more" onclick="this.parentNode.classList.add(\'all\');this.remove()">Show ' + (al.length - 2) + ' more alert' + (al.length > 3 ? 's' : '') + '</button>' : '') + '</div>' : '') +
+      (window.AHPricing ? AHPricing.homeCard() : '') +
       '<div class="todaygrid">' +
       '<div class="tcard"><div class="tc-h">' + icon('login') + 'Arrivals<b>' + dr.checkIns.length + '</b></div>' + miniList(dr.checkIns, 'No arrivals today') + '</div>' +
       '<div class="tcard"><div class="tc-h">' + icon('logout') + 'Departures<b>' + dr.checkOuts.length + '</b></div>' + miniList(dr.checkOuts, 'No departures today') + '</div>' +
@@ -931,15 +939,15 @@
       return '<option value="">— Room not decided —</option>' + options(list, sel);
     }
     /* Auto price for one room: tariff (or season rate) for every night of the stay. */
-    function autoCharge(r, b) { return r.roomId && A.nights(b.checkIn, b.checkOut) > 0 ? A.rateCardTotal(S(), r.roomId, b.checkIn, b.checkOut) : 0; }
+    function autoCharge(r, b) { return r.roomId && A.nights(b.checkIn, b.checkOut) > 0 ? autoRoomTotal(r.roomId, b.checkIn, b.checkOut, b.source) : 0; }
     function roomHint(r, b) {
       var n = A.nights(b.checkIn, b.checkOut), room = S().rooms.filter(function (x) { return x.id === r.roomId; })[0];
       if (!r.roomId) return 'Choose a room to price it.';
       if (n < 1) return 'Choose check-in and check-out to price it.';
       var v = autoCharge(r, b);
       if (!v) return 'No tariff set for ' + (room ? room.name : 'this room') + ' (More → Settings → Rooms). Type the amount.';
-      var flat = room && num(room.tariff) * n === v;
-      var calc = flat ? inr(room.tariff) + ' × ' + n + ' night' + (n > 1 ? 's' : '') + ' = ' + inr(v) : 'Tariff with season rates, ' + n + ' night' + (n > 1 ? 's' : '') + ' = ' + inr(v);
+      var flat = room && num(room.tariff) * n === v, dyn = window.AHPricingRules && b.source === 'Direct Booking' && AHPricingRules.hasApproved(S(), r.roomId, b.checkIn, b.checkOut);
+      var calc = dyn ? 'Approved dynamic prices, ' + n + ' night' + (n > 1 ? 's' : '') + ' = ' + inr(v) : flat ? inr(room.tariff) + ' × ' + n + ' night' + (n > 1 ? 's' : '') + ' = ' + inr(v) : 'Tariff with season rates, ' + n + ' night' + (n > 1 ? 's' : '') + ' = ' + inr(v);
       return calc + (r.auto === false && r2(r.charge) !== v ? ' · <button type="button" class="linkbtn" data-recalc="' + '__I__' + '">Use ' + inr(v) + '</button>' : '');
     }
     function drawRooms() {
@@ -1184,7 +1192,7 @@
         o.changeLog = (o.changeLog || []).concat([{ at: now, what: 'dates', from: fmtShort(o.checkIn) + '–' + fmtShort(o.checkOut), to: fmtShort(ci) + '–' + fmtShort(co) }]);
         o.checkIn = ci; o.checkOut = co;
         if (newN !== oldN) {
-          (o.rooms || []).forEach(function (r) { if (r.auto === true && r.roomId) r.charge = r2(A.rateCardTotal(S(), r.roomId, ci, co)); });
+          (o.rooms || []).forEach(function (r) { if (r.auto === true && r.roomId) r.charge = r2(autoRoomTotal(r.roomId, ci, co, o.source)); });
           if ((o.rooms || []).length) o.room = A.roomTotal(o);
           if (!(o.rooms || []).length || (o.rooms || []).some(function (r) { return r.auto !== true; })) note = ' Nights changed: check its room charge.';
         }
@@ -2910,7 +2918,7 @@
   /* ---------- MORE ---------- */
   routes.more = function () {
     var groups = [
-      ['Daily work', [['today', 'Today’s arrivals & departures', 'login'], ['housekeeping', 'Housekeeping board', 'broom'], ['cashclose', 'Daily cash close', 'wallet'], ['guestqr', 'Guest QR page (Wi-Fi, rules, menu)', 'qr'], ['future', 'Future bookings', 'calendar'], ['pending', 'Pending payments', 'rupee'], ['staff', 'Staff & leave', 'user']]],
+      ['Daily work', [['today', 'Today’s arrivals & departures', 'login'], ['housekeeping', 'Housekeeping board', 'broom'], ['cashclose', 'Daily cash close', 'wallet'], ['guestqr', 'Guest QR page (Wi-Fi, rules, menu)', 'qr'], ['future', 'Future bookings', 'calendar'], ['pending', 'Pending payments', 'rupee'], ['staff', 'Staff & leave', 'user'], ['pricing', 'Dynamic pricing', 'rupee']]],
       ['Connections', [['reminders', 'Notifications & reminders', 'bell'], ['otacal', 'Airbnb, Booking.com & MMT calendars', 'link']]],
       ['Data & setup', [['backup', 'Backup & restore', 'shield'], ['importbk', 'Import old bookings', 'upload'], ['import', 'Import old queries', 'upload'], ['settings', 'Settings', 'settings'], ['about', 'Where my data is stored', 'info']]]];
     return { title: 'More', tab: 'more', html: groups.map(function (g) {
@@ -3673,7 +3681,7 @@
         Object.keys(j.folders || {}).forEach(function (id) { var bk = booking(id); if (bk) bk.driveUrl = j.folders[id]; });
         return save(true).then(function () {
           /* records were replaced by the merged copy: redraw so buttons act on the fresh records (not while a form is open) */
-          if (j.data && !/^#\/(new|edit|gx|pay|qnew|qedit|settings|importbk|import|formc|staffedit|leave|laundry(send|recv|pay|collect|stock|setup))/.test(location.hash)) render();
+          if (j.data && !/^#\/(new|edit|gx|pay|qnew|qedit|settings|importbk|import|formc|staffedit|leave|laundry(send|recv|pay|collect|stock|setup)|pricingsetup|pricequote)/.test(location.hash)) render();
           if (manual) toast('Synced to Google Sheet'); return uploadDocs(manual);
         }).then(function () { if (docsRedraw && /^#\/gx\//.test(location.hash)) try { docsRedraw(); } catch (e) { /* screen changed */ }
         });

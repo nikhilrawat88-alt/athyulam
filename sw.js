@@ -3,8 +3,8 @@
    are saved together in one store, so the page and the code always match. When a new version is uploaded, the phone
    fetches it in the background (this file changes, so the browser installs the new set) and the app shows
    "New version ready — tap to update". */
-var CACHE = 'athulyam-v2.2.4';
-var FILES = ['./', './index.html', './app.js', './welcome-pdf.js', './leave-logic.js', './staff-leave.js', './laundry-logic.js', './laundry.js', './logic.js', './xlsx.js', './lib/qr.js', './lib/fflate.js', './guest.html', './manifest.json', './fonts/inter-latin-wght-normal.woff2', './fonts/playfair-display-latin-600-normal.woff2',
+var CACHE = 'athulyam-v2.3.0';
+var FILES = ['./', './index.html', './app.js', './welcome-pdf.js', './leave-logic.js', './staff-leave.js', './laundry-logic.js', './laundry.js', './pricing-logic.js', './pricing.js', './logic.js', './xlsx.js', './lib/qr.js', './lib/fflate.js', './guest.html', './manifest.json', './fonts/inter-latin-wght-normal.woff2', './fonts/playfair-display-latin-600-normal.woff2',
   './icons/icon-192.png', './icons/icon-512.png', './icons/icon-maskable-512.png', './icons/apple-touch-icon.png'];
 self.addEventListener('install', function (e) {
   e.waitUntil(caches.open(CACHE).then(function (c) { return c.addAll(FILES.map(function (f) { return new Request(f, { cache: 'reload' }); })); }).then(function () { return self.skipWaiting(); }));
