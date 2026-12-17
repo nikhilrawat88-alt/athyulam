@@ -3,7 +3,7 @@
    are saved together in one store, so the page and the code always match. When a new version is uploaded, the phone
    fetches it in the background (this file changes, so the browser installs the new set) and the app shows
    "New version ready — tap to update". */
-var CACHE = 'athulyam-v2.5.0';
+var CACHE = 'athulyam-v2.5.1';
 var FILES = ['./', './index.html', './app.js', './welcome-pdf.js', './leave-logic.js', './staff-leave.js', './laundry-logic.js', './laundry.js', './pricing-logic.js', './pricing.js', './properties-logic.js', './properties.js', './logic.js', './xlsx.js', './lib/qr.js', './lib/fflate.js', './guest.html', './manifest.json', './fonts/inter-latin-wght-normal.woff2', './fonts/playfair-display-latin-600-normal.woff2',
   './icons/icon-192.png', './icons/icon-512.png', './icons/icon-maskable-512.png', './icons/apple-touch-icon.png'];
 self.addEventListener('install', function (e) {

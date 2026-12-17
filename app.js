@@ -2,7 +2,7 @@
 (function () {
   'use strict';
   var A = AH, inr = A.inr, num = A.num, r2 = A.r2;
-  var APP_VERSION = '2.5.0';
+  var APP_VERSION = '2.5.1';
 
   /* ---------- tiny helpers ---------- */
   function $(s, el) { return (el || document).querySelector(s); }
@@ -260,8 +260,12 @@
   }
   function setProp(id) { try { localStorage.setItem('ahProp', id || ''); } catch (e) { window.__ahProp = id || ''; } }
   function view() { var p = curProp(); return p ? PR.scope(data, p) : data; }
+  /* 2.5.1: which property the Settings → Rooms card shows (this phone only; starts from the top switch). */
+  var settingsRoomPid = '';
+  function settingsPid() { var ok = props().some(function (p) { return p.id === settingsRoomPid; }); return ok ? settingsRoomPid : (curProp() || PR.mainPid(S())); }
+  function setSettingsPid(id) { settingsRoomPid = id || ''; }
   function physicalRoomsV() { var p = curProp(); return physicalRooms().filter(function (r) { return !p || PR.roomPid(S(), r) === p; }); }
-  var PROP_ROUTES = ['home', 'bookings', 'today', 'future', 'pending', 'calendar', 'housekeeping', 'cashclose', 'expenses', 'analytics', 'daily', 'monthly', 'platform', 'payouts', 'laundry', 'staff', 'salary', 'staffcal'];
+  var PROP_ROUTES = ['home', 'bookings', 'guestsearch', 'today', 'future', 'pending', 'calendar', 'housekeeping', 'cashclose', 'expenses', 'analytics', 'daily', 'monthly', 'platform', 'payouts', 'laundry', 'staff', 'salary', 'staffcal'];
   function propBar(name) {
     if (props().length < 2 || PROP_ROUTES.indexOf(name) < 0) return '';
     var cur = curProp();
@@ -735,7 +739,7 @@
     var al = alerts(data === allData() ? null : data).filter(function (a) { return alertInView(a, data) && canHref(a.href); }), rooms = physicalRoomsV(), hc = { dirty: 0, cleaning: 0, ready: 0 }; rooms.forEach(function (r) { hc[hkOf(r)]++; });
     var cc = closeOf(t, cashPid());
     var html = '<div class="hello"><div><small>' + fmtDate(t) + '</small><h2 class="hello-h">' + greeting() + '</h2></div>' +
-      '<div class="hello-act"><a class="btn primary" href="#/new">' + icon('plus') + 'Booking</a><a class="btn" href="#/qnew">' + icon('plus') + 'Query</a></div></div>' +
+      '<div class="hello-act"><a class="btn primary" href="#/new">' + icon('plus') + 'Booking</a><a class="btn" href="#/qnew">' + icon('plus') + 'Query</a><a class="btn" href="#/guestsearch" aria-label="Search guests">' + icon('search') + 'Guest</a></div></div>' +
       (al.length ? '<div class="alerts">' + al.sort(function (a, b) { return (a.cls === 'red' ? 0 : 1) - (b.cls === 'red' ? 0 : 1); }).map(function (a, i) { return '<a class="alert ' + a.cls + (i > 1 ? ' extra' : '') + '" href="' + a.href + '">' + icon(a.cls === 'grey' ? 'info' : 'alert') + '<span>' + esc(a.text) + '</span>' + icon('chev-right', 'end') + '</a>'; }).join('') +
         (al.length > 2 ? '<button type="button" class="link alerts-more" onclick="this.parentNode.classList.add(\'all\');this.remove()">Show ' + (al.length - 2) + ' more alert' + (al.length > 3 ? 's' : '') + '</button>' : '') + '</div>' : '') +
       (window.AHPricing && isOwner() ? AHPricing.homeCard() : '') +
@@ -764,7 +768,7 @@
   /* ---------- BOOKING FORM (add + edit) ---------- */
   var formState = null;
   function blankBooking(prefill) {
-    var s = S(), room = (A.activeRooms(s)[0] || {}).id || '';
+    var s = S(), dp = PR && props().length > 1 ? (curProp() || PR.mainPid(s)) : '', room = (A.activeRooms(s).filter(function (r) { return !dp || PR.roomPid(s, r) === dp; })[0] || {}).id || '';
     var b = {
       id: '', guestName: '', phone: '', email: '', nationality: 'Indian', country: '', formCFiled: false,
       idType: s.idTypes[0], idValue: '', adults: 2, children: 0, roomId: room, rooms: [{ roomId: room, charge: '', auto: true }],
@@ -795,6 +799,7 @@
       }
     }
     formState = { b: blankBooking(pre), errors: {}, isNew: true };
+    formState.pid = formPid(formState.b);
     return bookingForm(pre.queryId ? 'Booking from query' : 'New booking');
   };
   routes.edit = function (id) {
@@ -807,8 +812,19 @@
     if (invoiceLocked(b)) copy.rooms.forEach(function (r) { r.auto = false; }); /* a locked bill never re-prices from the tariff */
     var mg = A.guestsOf(copy).filter(function (g) { return g.primary; })[0] || A.guestsOf(copy)[0] || {}; copy.gender = copy.gender || mg.gender || ''; copy.address = copy.address || mg.address || '';
     formState = { b: copy, errors: {}, isNew: false };
+    formState.pid = formPid(copy);
     return bookingForm('Edit booking');
   };
+  /* 2.5.1: a booking form shows the rooms of one property only. Property = its rooms' property, else the switch, else the main one. */
+  function formPid(b) {
+    if (!PR || props().length < 2) return '';
+    var id = A.roomIds(b).filter(function (x) { return x; })[0];
+    if (id) return PR.roomPid(S(), id);
+    return curProp() || PR.mainPid(S());
+  }
+  function roomsForPid(pid, keepIds) {
+    return S().rooms.filter(function (r) { return (keepIds || []).indexOf(r.id) >= 0 || (r.active !== false && (!pid || PR.roomPid(S(), r) === pid)); });
+  }
   function bookingForm(title) {
     var b = formState.b, e = formState.errors, s = S();
     var idHint = s.idMode === 'full' ? 'Kept in full for the guest register; shown only as the last 4.' : 'Only the last 4 characters are kept, e.g. 4821.';
@@ -841,6 +857,7 @@
       '<label class="chk"><input type="radio" name="holdWhole" value="close"' + (b.holdWhole === true || (b.holdWhole === undefined && !formState.isNew) ? ' checked' : '') + '> Yes, close it</label>' +
       '<label class="chk"><input type="radio" name="holdWhole" value="open"' + (b.holdWhole === false ? ' checked' : '') + '> No, keep it open for sale</label>' +
       '<small id="wholehint"></small>' + (e.holdWhole ? '<em class="err">' + esc(e.holdWhole) + '</em>' : '') + '</div></div>' +
+      (formState.pid ? field('Property', '<select name="propPick" id="propPick">' + options(props().map(function (p) { return { id: p.id, name: p.short || p.name }; }), formState.pid) + '</select>', '', 'Only this property\'s rooms are listed below') : '') +
       '<div class="fld"><span>Rooms <small style="display:inline">— filled from the tariff × nights; type over it to change</small></span><div id="roomsBox"></div>' + (e.roomId ? '<em class="err">' + esc(e.roomId) + '</em>' : '') + '</div>' +
       '<div class="actions"><button type="button" class="btn sm" id="addRoom">' + icon('plus') + 'Add room</button><button type="button" class="btn sm" id="ratecard">Recalculate all from tariff</button></div>' +
       '<div class="two">' + field('Booking source', '<select name="source">' + options(s.sources.filter(function (x) { return x !== 'Not recorded' || x === b.source; }), b.source) + '</select>') +
@@ -970,9 +987,16 @@
     bindReveal($('#bf'), function () { return formState.b.idValue; });
     var f = $('#bf');
     function roomOpts(sel) {
-      var b = formState.b, list = S().rooms.filter(function (r) { return r.active !== false || A.roomIds(b).indexOf(r.id) >= 0; });
-      return '<option value="">— Room not decided —</option>' + options(list, sel);
+      var b = formState.b, list = roomsForPid(formState.pid, A.roomIds(b));
+      var none = formState.pid && !list.length ? '<option value="">— No rooms in ' + esc(PR.label(S(), formState.pid)) + ' yet —</option>' : '<option value="">— Room not decided —</option>';
+      return none + options(list, sel);
     }
+    var pp = $('#propPick'); if (pp) pp.addEventListener('change', function () {
+      var b = readForm(); formState.pid = pp.value;
+      b.rooms.forEach(function (r) { if (r.roomId && PR.roomPid(S(), r.roomId) !== formState.pid) { r.roomId = ''; if (r.auto !== false) r.charge = ''; } });
+      drawRooms(); refresh('rooms');
+      if (!roomsForPid(formState.pid).length) toast('No rooms in ' + PR.label(S(), formState.pid) + ' yet. Add them in More → Properties.', true);
+    });
     /* Auto price for one room: tariff (or season rate) for every night of the stay. */
     function autoCharge(r, b) { return r.roomId && A.nights(b.checkIn, b.checkOut) > 0 ? autoRoomTotal(r.roomId, b.checkIn, b.checkOut, b.source) : 0; }
     function roomHint(r, b) {
@@ -1129,10 +1153,10 @@
     }
     var ap = $('#addPay'); if (ap) ap.onclick = function () { readForm(); formState.pays.push({ amount: '', method: 'UPI', date: today(), ref: '' }); drawPays(); };
     drawPays();
-    function freeIds(b) { return A.activeRooms(S()).map(function (r) { return r.id; }).filter(function (id) { return A.roomIds(b).indexOf(id) < 0; }); }
+    function freeIds(b) { return roomsForPid(formState.pid).map(function (r) { return r.id; }).filter(function (id) { return A.roomIds(b).indexOf(id) < 0; }); }
     $('#addRoom').onclick = function () {
       var b = readForm(), free = freeIds(b);
-      if (!free.length) return toast('Every room is already on this booking.', true);
+      if (!free.length) return toast(formState.pid && !roomsForPid(formState.pid).length ? 'No rooms in ' + PR.label(S(), formState.pid) + ' yet.' : 'Every room is already on this booking.', true);
       b.rooms.push({ roomId: free[0], charge: '', auto: true }); drawRooms(); refresh('rooms');
     };
     drawRooms();
@@ -1356,7 +1380,7 @@
     var html = '<div class="searchbar"><input id="q" type="search" placeholder="Search name, phone, room, date…" value="' + esc(listFilter.q) + '"></div>' +
       '<div class="chips" id="stchips">' + ['All'].concat(A.STATUSES).map(function (x) { return '<button class="chip' + (listFilter.status === x ? ' on' : '') + '" data-v="' + esc(x) + '">' + esc(x) + '</button>'; }).join('') + '</div>' +
       '<select id="srcf" class="inline">' + options(['All'].concat(s.sources), listFilter.source, function (x) { return x === 'All' ? 'All platforms' : x; }) + '</select>' +
-      '<a class="cta small" href="#/new">' + icon('plus') + 'Add New Booking</a><div id="list"></div>';
+      '<a class="cta small" href="#/new">' + icon('plus') + 'Add New Booking</a>' + (canRoute('guestsearch') ? '<a class="btn sm" href="#/guestsearch">' + icon('search') + 'Search guests (incl. people with them)</a>' : '') + '<div id="list"></div>';
     return {
       title: 'Guest records', html: html, tab: 'bookings', after: function () {
         function draw() {
@@ -1378,6 +1402,71 @@
         $('#srcf').onchange = function () { listFilter.source = this.value; draw(); };
         $$('#stchips .chip').forEach(function (c) { c.onclick = function () { listFilter.status = c.dataset.v; $$('#stchips .chip').forEach(function (x) { x.classList.toggle('on', x === c); }); draw(); }; });
         draw();
+      }
+    };
+  };
+
+
+  /* ---------- 2.5.1: SEARCH GUESTS — every person (main guest and everyone with them) by name or phone ---------- */
+  var gsQ = '';
+  function guestPhones(g, b) {
+    var out = [g.phone].concat((g.phones || []).map(function (p) { return p && p.number; }));
+    if (g.primary || g.legacy || A.guestsOf(b).length === 1) out.push(b.phone);
+    return out.map(function (p) { return String(p || '').trim(); }).filter(function (p, i, a) { return p && a.indexOf(p) === i; });
+  }
+  /* Same person = same last-10 phone digits + same first name; without a phone, same full name. */
+  function guestIndex(d) {
+    var by = {}, list = [];
+    (d.bookings || []).forEach(function (b) {
+      A.guestsOf(b).forEach(function (g) {
+        var nm = String(g.name || '').trim(); if (!nm) return;
+        var ph = guestPhones(g, b), k10 = ph.map(last10).filter(Boolean)[0];
+        var key = k10 ? k10 + '|' + nameKey(nm) : 'n|' + nm.toLowerCase().replace(/\s+/g, ' ');
+        var p = by[key]; if (!p) { p = by[key] = { key: key, name: nm, phones: [], stays: [], last: '' }; list.push(p); }
+        ph.forEach(function (x) { if (!p.phones.some(function (y) { return last10(y) && last10(y) === last10(x) || y === x; })) p.phones.push(x); });
+        if (!p.stays.some(function (x) { return x.b.id === b.id; })) p.stays.push({ b: b, g: g });
+        if (String(b.checkIn || '') >= p.last) { p.last = String(b.checkIn || ''); p.name = nm; }
+      });
+    });
+    return list;
+  }
+  function guestSearch(d, q) {
+    q = String(q || '').trim().toLowerCase(); if (q.length < 2) return [];
+    var qd = q.replace(/[\s+()-]/g, ''), isNum = /^\d{3,}$/.test(qd), words = q.split(/\s+/);
+    return guestIndex(d).filter(function (p) {
+      if (isNum) return p.phones.some(function (x) { return String(x).replace(/\D/g, '').indexOf(qd.replace(/^0+/, '')) >= 0; });
+      var n = p.name.toLowerCase(); return words.every(function (w) { return n.indexOf(w) >= 0; });
+    }).sort(function (a, b) { return a.last < b.last ? 1 : -1; });
+  }
+  routes.guestsearch = function () {
+    var d = view(), s = S(), multi = PR && props().length > 1 && !curProp();
+    var html = '<div class="searchbar"><input id="gsq" type="search" placeholder="Guest name or phone number" autocomplete="off" value="' + esc(gsQ) + '"></div>' +
+      '<p class="small">Finds every guest — the main guest and everyone who stayed with them — on all past and future bookings' + (curProp() ? ' of ' + esc(PR.label(s, curProp())) : '') + '.</p><div id="gsl"></div>';
+    return {
+      title: 'Search guests', tab: 'bookings', back: '#/bookings', html: html, after: function () {
+        function stayLine(x, p) {
+          var b = x.b, others = A.guestsOf(b).filter(function (g) { return g !== x.g && String(g.name || '').trim(); });
+          return '<a class="gs-stay" href="#/guest/' + esc(b.id) + '"><div><b>' + esc(fmtDate(b.checkIn)) + ' → ' + esc(fmtDate(b.checkOut)) + '</b> <span class="pill">' + esc(b.status) + '</span><br>' +
+            '<small>' + esc((b.no ? b.no + ' · ' : '') + roomsLabel(b) + (multi && A.roomIds(b).filter(Boolean).length ? ' · ' + PR.label(s, PR.roomPid(s, A.roomIds(b).filter(Boolean)[0])) : '')) +
+            (x.g.primary || A.guestsOf(b).length === 1 ? '' : ' · with main guest ' + esc(b.guestName || '')) + '</small>' +
+            (others.length ? '<br><small>With: ' + others.map(function (g) { return '<button type="button" class="linkbtn" data-gsq="' + esc(g.name) + '">' + esc(g.name) + '</button>'; }).join(', ') + '</small>' : '') +
+            '</div>' + icon('chev-right', 'end') + '</a>';
+        }
+        function draw() {
+          var q = gsQ.trim(), res = guestSearch(d, q), box = $('#gsl');
+          if (q.length < 2) { box.innerHTML = empty('Type at least 2 letters of a name, or 3 digits of a phone number.'); return; }
+          var shown = res.slice(0, 40);
+          box.innerHTML = '<div class="count">' + res.length + ' guest' + (res.length === 1 ? '' : 's') + (shown.length < res.length ? ' · showing ' + shown.length + ' — type more to narrow' : '') + '</div>' +
+            (res.length ? shown.map(function (p) {
+              var tg = p.phones.length ? guestTags(p.phones[0]) : {}, stays = p.stays.slice().sort(function (a, b) { return String(a.b.checkIn) < String(b.b.checkIn) ? 1 : -1; });
+              return '<div class="card gs-card"><div class="lvrow"><div><h3 style="margin:0">' + esc(p.name) + '</h3><small>' + (p.phones.length ? p.phones.map(function (x) { return '<a href="tel:' + esc(x.replace(/[^\d+]/g, '')) + '">' + esc(x) + '</a>'; }).join(' · ') : 'No phone saved') + '</small></div>' +
+                '<div>' + (tg.premium ? '<span class="pp-tag">Premium</span>' : '') + (tg.repeat ? '<span class="pp-tag">Repeat</span>' : '') + '</div></div>' +
+                '<p class="small" style="margin:6px 0">' + stays.length + ' booking' + (stays.length === 1 ? '' : 's') + '</p>' + stays.map(function (x) { return stayLine(x, p); }).join('') + '</div>';
+            }).join('') : empty('No guest found for “' + q + '”.'));
+          $$('#gsl [data-gsq]').forEach(function (bt) { bt.onclick = function (e) { e.preventDefault(); e.stopPropagation(); gsQ = bt.dataset.gsq; $('#gsq').value = gsQ; draw(); window.scrollTo(0, 0); }; });
+        }
+        var t; $('#gsq').oninput = function () { var v = this.value; clearTimeout(t); t = setTimeout(function () { gsQ = v; draw(); }, 180); };
+        draw(); if (!gsQ) $('#gsq').focus();
       }
     };
   };
@@ -2976,7 +3065,7 @@
   /* ---------- MORE ---------- */
   routes.more = function () {
     var groups = [
-      ['Daily work', [['today', 'Today’s arrivals & departures', 'login'], ['housekeeping', 'Housekeeping board', 'broom'], ['cashclose', 'Daily cash close', 'wallet'], ['guestqr', 'Guest QR page (Wi-Fi, rules, menu)', 'qr'], ['future', 'Future bookings', 'calendar'], ['pending', 'Pending payments', 'rupee'], ['properties', 'Properties, rooms & staff', 'home'], ['staff', 'Staff & leave', 'user'], ['pricing', 'Dynamic pricing', 'rupee']]],
+      ['Daily work', [['guestsearch', 'Search guests (name or phone)', 'search'], ['today', 'Today’s arrivals & departures', 'login'], ['housekeeping', 'Housekeeping board', 'broom'], ['cashclose', 'Daily cash close', 'wallet'], ['guestqr', 'Guest QR page (Wi-Fi, rules, menu)', 'qr'], ['future', 'Future bookings', 'calendar'], ['pending', 'Pending payments', 'rupee'], ['properties', 'Properties, rooms & staff', 'home'], ['staff', 'Staff & leave', 'user'], ['pricing', 'Dynamic pricing', 'rupee']]],
       ['Connections', [['reminders', 'Notifications & reminders', 'bell'], ['otacal', 'Airbnb, Booking.com & MMT calendars', 'link']]],
       ['Data & setup', [['users', 'Staff & partner logins', 'lock'], ['backup', 'Backup & restore', 'shield'], ['importbk', 'Import old bookings', 'upload'], ['import', 'Import old queries', 'upload'], ['settings', isOwner() ? 'Settings' : 'My account & sign out', isOwner() ? 'settings' : 'user'], ['about', 'Where my data is stored', 'info']]]];
     /* 2.5.0: only what this phone's role can open */
@@ -3531,12 +3620,19 @@
       '<div class="two">' + field('Room GST % (≤ threshold)', '<input name="gstRoomLow" type="number" step="any" value="' + s.gstRoomLow + '">') + field('Room GST % (above)', '<input name="gstRoomHigh" type="number" step="any" value="' + s.gstRoomHigh + '">') + '</div>' +
       '<div class="three">' + field('Threshold ₹/night', '<input name="gstThreshold" type="number" step="any" value="' + s.gstThreshold + '">') + field('Food GST %', '<input name="gstFood" type="number" step="any" value="' + s.gstFood + '">') + field('Other GST %', '<input name="gstOther" type="number" step="any" value="' + s.gstOther + '">') + '</div>' +
       '<p class="small">Defaults follow the rates in force since 22 Sep 2025 (rooms ≤ ₹7,500/night 5%; food at non-“specified premises” 5%). Confirm the food and other-charges rates with your CA. Changes apply to new bookings; existing bookings keep their rates.</p></div>' +
-      '<div class="card"><h3>Rooms & base tariff</h3><div id="rooms">' + s.rooms.map(function (r, i) {
-        var others = s.rooms.filter(function (x) { return x.id !== r.id && x.active !== false; }), inc = r.includes || [];
+      (function () {
+        var multi = PR && props().length > 1, sp = multi ? settingsPid() : '', shown = s.rooms.filter(function (r) { return !sp || PR.roomPid(s, r) === sp; });
+        return '<div class="card"><h3>Rooms & base tariff' + (sp ? ' · ' + esc(PR.label(s, sp)) : '') + '</h3>' +
+          (multi ? '<div class="chips" id="srpbar">' + props().map(function (p) { return '<button type="button" class="chip' + (p.id === sp ? ' on' : '') + '" data-srp="' + esc(p.id) + '">' + esc(p.short || p.name) + '</button>'; }).join('') + '</div>' : '') +
+          (sp && !shown.length ? '<p class="small"><b>No rooms in ' + esc(PR.label(s, sp)) + ' yet.</b> Tap Add room below.</p>' : '');
+      })() + '<div id="rooms">' + s.rooms.map(function (r, i) {
+        var sp = PR && props().length > 1 ? settingsPid() : '';
+        if (sp && PR.roomPid(s, r) !== sp) return '';
+        var others = s.rooms.filter(function (x) { return x.id !== r.id && (x.active !== false || (r.includes || []).indexOf(x.id) >= 0) && (!sp || PR.roomPid(s, x) === sp || (r.includes || []).indexOf(x.id) >= 0); }), inc = r.includes || [];
         return '<div class="roomedit roomrow"><input data-r="' + i + '" data-k="name" value="' + esc(r.name) + '" aria-label="Room name"><input data-r="' + i + '" data-k="tariff" type="number" inputmode="decimal" value="' + esc(r.tariff) + '" aria-label="Tariff per night"><label class="chk sm"><input type="checkbox" data-r="' + i + '" data-k="active"' + (r.active !== false ? ' checked' : '') + '> Active</label></div>' +
           (others.length ? '<details class="fld incl"><summary>' + (inc.length ? 'Includes: ' + esc(inc.map(roomName).join(', ')) : 'Is this unit made of other rooms?') + '</summary><p class="small">Tick the rooms that are part of ' + esc(r.name) + '. Booking it then also blocks them (and booking one of them blocks ' + esc(r.name) + ') in the calendar and the double-booking check.</p>' +
             others.map(function (o) { return '<label class="chk sm"><input type="checkbox" data-inc="' + i + '" value="' + esc(o.id) + '"' + (inc.indexOf(o.id) >= 0 ? ' checked' : '') + '> ' + esc(o.name) + '</label>'; }).join('') + '</details>' : '');
-      }).join('') + '</div><button type="button" class="btn sm" id="addroom">' + icon('plus') + 'Add room</button><p class="small">Tariff is per night. New bookings fill room charges as tariff × nights (season rates where set); you can change the amount on each booking. Untick Active to hide a room without losing its history.</p></div>' +
+      }).join('') + '</div><button type="button" class="btn sm" id="addroom">' + icon('plus') + 'Add room' + (PR && props().length > 1 ? ' to ' + esc(PR.label(s, settingsPid())) : '') + '</button><p class="small">Tariff is per night. New bookings fill room charges as tariff × nights (season rates where set); you can change the amount on each booking. Untick Active to hide a room without losing its history.</p></div>' +
       '<div class="card"><h3>Food menu</h3><p class="small">Used to read bill photos and to add items by hand. Leave the price empty for MRP items (price entered on each bill). “kg” items take quantities like 1.5.</p><div id="menuEd">' + (function () {
         var cats = [], by = {}; (s.menu || []).forEach(function (m, i) { if (!by[m.cat]) { by[m.cat] = []; cats.push(m.cat); } by[m.cat].push([m, i]); });
         return cats.map(function (cname) { return '<details class="fld"><summary>' + esc(cname) + ' (' + by[cname].length + ')</summary>' + by[cname].map(function (x) { var m = x[0], i = x[1]; return '<div class="roomedit menuline"><input data-mi="' + i + '" data-k="name" value="' + esc(m.name) + '" aria-label="Item"><input data-mi="' + i + '" data-k="price" type="number" inputmode="decimal" min="0" step="any" value="' + (m.price == null ? '' : esc(m.price)) + '" placeholder="MRP" aria-label="Price"><select data-mi="' + i + '" data-k="unit" aria-label="Unit">' + options([{ id: '', name: 'each' }, { id: 'kg', name: 'per kg' }], m.unit || '') + '</select><button type="button" class="x" data-rmmi="' + i + '" aria-label="Remove item">−</button></div>'; }).join('') +
@@ -3615,7 +3711,12 @@
         $$('[data-rmmi]').forEach(function (x) { x.onclick = function () { collectRooms(); var m = s.menu[+x.dataset.rmmi]; if (!confirm('Remove ' + m.name + ' from the menu? Bookings that have it keep it.')) return; s.menu.splice(+x.dataset.rmmi, 1); save(); render(); }; });
         $('#addsv').onclick = function () { collectRooms(); s.services = s.services || []; s.services.push({ name: '', rate: 0 }); save(); render(); };
         $$('[data-rmsv]').forEach(function (x) { x.onclick = function () { collectRooms(); s.services.splice(+x.dataset.rmsv, 1); save(); render(); }; });
-        $('#addroom').onclick = function () { collectRooms(); s.rooms.push({ id: uid(), name: 'Room ' + (s.rooms.length + 1), tariff: 0, active: true, clean: true }); save(); render(); };
+        $('#addroom').onclick = function () {
+          collectRooms(); var nr = { id: uid(), name: 'Room ' + (s.rooms.length + 1), tariff: 0, active: true, clean: true };
+          if (PR) nr.propertyId = props().length > 1 ? settingsPid() : PR.mainPid(s);
+          s.rooms.push(nr); save(); render();
+        };
+        $$('[data-srp]').forEach(function (c) { c.onclick = function () { collectRooms(); setSettingsPid(c.dataset.srp); save(); render(); }; });
         $('#addseason').onclick = function () { collectRooms(); s.seasons.push({ id: uid(), name: 'Peak season', from: '', to: '', rates: {} }); save(); render(); };
         $$('[data-dels]').forEach(function (b) { b.onclick = function () { collectRooms(); s.seasons.splice(+b.dataset.dels, 1); save(); render(); }; });
         f.onsubmit = function (ev) {
@@ -4164,7 +4265,7 @@
   });
   window.AHApp = { _data: function () { return data; }, _save: function () { return save(true); }, _sync: function () { return waitSync(); }, go: go,
     /* Version 2.0.8: used by staff-leave.js */
-    ext: { routes: routes, S: S, save: save, render: render, go: go, esc: esc, field: field, options: options, tile: tile, empty: empty, inr: inr, expenses: function () { return data.expenses; }, curProp: curProp, setProp: setProp, props: props, view: view, monthly: function (d, ym) { return A.monthlyReport(d, ym); }, physicalRooms: physicalRooms, fmtDate: fmtDate, fmtShort: fmtShort, fmtMonth: fmtMonth, today: today, uid: uid, nowISO: nowISO, toast: toast,
+    ext: { routes: routes, S: S, save: save, render: render, go: go, esc: esc, field: field, options: options, tile: tile, empty: empty, inr: inr, expenses: function () { return data.expenses; }, curProp: curProp, setProp: setProp, setSettingsPid: setSettingsPid, props: props, view: view, monthly: function (d, ym) { return A.monthlyReport(d, ym); }, physicalRooms: physicalRooms, fmtDate: fmtDate, fmtShort: fmtShort, fmtMonth: fmtMonth, today: today, uid: uid, nowISO: nowISO, toast: toast,
       /* 2.3.1: used by laundry.js for the laundry slip photo (kept on this phone) */
       filePut: filePut, fileGet: fileGet, compressImage: compressImage, haptic: haptic } };
 })();
